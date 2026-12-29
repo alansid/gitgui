@@ -211,6 +211,19 @@ def make_icon(name: str, color: str = "#cbd5e1", size: int = 18) -> QIcon:
     elif name == "search":
         p.drawEllipse(QRectF(4.5 * u, 4.5 * u, 11.5 * u, 11.5 * u))
         p.drawLine(pt(14.5, 14.5), pt(19.5, 19.5))
+    elif name == "sun":
+        p.drawEllipse(pt(12, 12), 4.0 * u, 4.0 * u)
+        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7)):
+            p.drawLine(pt(12 + dx * 6.8, 12 + dy * 6.8), pt(12 + dx * 9.2, 12 + dy * 9.2))
+    elif name == "moon":
+        path = QPainterPath()
+        path.moveTo(pt(19, 13.5))
+        path.cubicTo(pt(17.2, 17.8), pt(11.5, 19.5), pt(7.5, 16.5))
+        path.cubicTo(pt(4.0, 13.8), pt(4.2, 7.8), pt(8.5, 5.5))
+        path.cubicTo(pt(9.2, 5.1), pt(10.0, 4.9), pt(10.8, 4.8))
+        path.cubicTo(pt(9.2, 8.2), pt(10.5, 12.2), pt(13.8, 13.8))
+        path.cubicTo(pt(15.5, 14.6), pt(17.4, 14.4), pt(19, 13.5))
+        p.drawPath(path)
 
     p.end()
     return QIcon(pm)

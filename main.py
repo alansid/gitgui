@@ -12,7 +12,6 @@ from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -40,51 +39,53 @@ from PySide6.QtWidgets import (
 from config_store import ConfigStore
 from git_service import BranchInfo, CommitEntry, FileChange, GitResult, GitService, RepoStatus
 from ui_icons import make_app_icon, make_app_logo_pixmap, make_icon
-from ui_theme import APP_STYLESHEET, DiffHighlighter, ModernCheckBox, enable_windows_dark_titlebar
+from ui_theme import (
+    DiffHighlighter,
+    ModernCheckBox,
+    build_stylesheet,
+    enable_windows_titlebar_theme,
+    get_status_badge_styles,
+    get_tokens,
+)
 from ui_wizards import AzureSyncDialog, MergeWizardDialog, SetupWizardDialog
-
-
-STATUS_BADGE_STYLES: dict[str, tuple[str, str, str]] = {
-    # label: (text_color, bg_color, border_color)
-    "衝突": ("#fde047", "#452b06", "#ca8a04"),
-    "修改": ("#fbbf24", "#362709", "#b45309"),
-    "新增": ("#86efac", "#102c1f", "#15803d"),
-    "未追蹤": ("#4ade80", "#0f2a1d", "#16a34a"),
-    "刪除": ("#fca5a5", "#381519", "#b91c1c"),
-    "改名": ("#93c5fd", "#132645", "#2563eb"),
-}
 
 
 class FileChangeRowWidget(QWidget):
     """Rich row widget for a changed file: checkbox + status pill + filename + muted directory."""
 
-    def __init__(self, change: FileChange, checked: bool = True, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        change: FileChange,
+        checked: bool = True,
+        theme: str = "dark",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.change = change
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setMinimumHeight(44)
+        self.setMinimumHeight(46)
 
+        t = get_tokens(theme)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(10)
 
-        self.checkbox = ModernCheckBox()
+        self.checkbox = ModernCheckBox(theme=theme)
         self.checkbox.setFixedSize(20, 20)
         self.checkbox.setChecked(checked)
         layout.addWidget(self.checkbox)
 
-        # Status Pill
-        fg, bg, bd = STATUS_BADGE_STYLES.get(change.status_label, ("#cbd5e1", "#1e293b", "#475569"))
+        badge_styles = get_status_badge_styles(theme)
+        fg, bg, bd = badge_styles.get(change.status_label, (t["fg_secondary"], t["surface_alt"], t["border_strong"]))
         badge = QLabel(change.status_label)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setFixedSize(50, 22)
+        badge.setFixedSize(52, 22)
         badge.setStyleSheet(
             f"color: {fg}; background-color: {bg}; border: 1px solid {bd}; "
             f"border-radius: 6px; font-size: 11px; font-weight: 700;"
         )
         layout.addWidget(badge)
 
-        # Filename + parent directory
         p = Path(change.path)
         filename = p.name
         parent_dir = str(p.parent).replace("\\", "/")
@@ -93,10 +94,10 @@ class FileChangeRowWidget(QWidget):
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(1)
+        text_col.setSpacing(2)
 
         name_lbl = QLabel(filename)
-        name_lbl.setStyleSheet("color: #f1f5f9; font-weight: 600; font-size: 13px; background: transparent;")
+        name_lbl.setStyleSheet(f"color: {t['fg']}; font-weight: 600; font-size: 13px; background: transparent;")
         text_col.addWidget(name_lbl)
 
         sub_parts = []
@@ -106,7 +107,7 @@ class FileChangeRowWidget(QWidget):
             sub_parts.append(f"原：{change.orig_path}")
         if sub_parts:
             dir_lbl = QLabel("  •  ".join(sub_parts))
-            dir_lbl.setStyleSheet("color: #64748b; font-size: 11px; background: transparent;")
+            dir_lbl.setStyleSheet(f"color: {t['fg_muted']}; font-size: 11px; background: transparent;")
             text_col.addWidget(dir_lbl)
 
         layout.addLayout(text_col, 1)
@@ -134,10 +135,11 @@ class TeamGitWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("TeamGit — 三人團隊共用資料夾 Git 工具")
         self.setWindowIcon(make_app_icon())
-        self.resize(1320, 860)
+        self.resize(1340, 860)
         self.setMinimumSize(1020, 680)
 
         self.config = ConfigStore()
+        self.theme: str = self.config.get_theme()
         self.git = GitService(log_callback=self._threadsafe_log)
         self.log_signal.connect(self._append_console_log)
 
@@ -152,12 +154,12 @@ class TeamGitWindow(QMainWindow):
 
         self._build_ui()
         self._setup_shortcuts()
+        self.apply_theme(self.theme, save=False)
         self._check_environment_and_load()
-        enable_windows_dark_titlebar(self)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        enable_windows_dark_titlebar(self)
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
 
     def _threadsafe_log(self, text: str) -> None:
         self.log_signal.emit(text)
@@ -168,7 +170,80 @@ class TeamGitWindow(QMainWindow):
         sb.setValue(sb.maximum())
 
     # ------------------------------------------------------------------
-    # UI Construction
+    # Dynamic Theme Switching (Shadcn/ui Dark + Light Tokens)
+    # ------------------------------------------------------------------
+    def _toggle_theme(self) -> None:
+        next_theme = "light" if self.theme == "dark" else "dark"
+        self.apply_theme(next_theme, save=True)
+
+    def apply_theme(self, theme: str, save: bool = True) -> None:
+        self.theme = theme if theme in ("dark", "light") else "dark"
+        if save:
+            self.config.set_theme(self.theme)
+
+        t = get_tokens(self.theme)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_stylesheet(self.theme))
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
+
+        # Update vector icons to match light/dark foregrounds
+        ic_def = t["icon_default"]
+        ic_mut = t["icon_muted"]
+        self.btn_open_side.setIcon(make_icon("folder", ic_def, 14))
+        self.btn_wiz_side.setIcon(make_icon("wizard", t["primary"], 14))
+        self.btn_wizard_nav.setIcon(make_icon("wizard", t["primary"], 16))
+        self.btn_azure.setIcon(make_icon("cloud", t["azure_soft_fg"], 16))
+        self.btn_toggle_console.setIcon(make_icon("terminal", ic_mut, 15))
+        if self.theme == "dark":
+            self.btn_theme_toggle.setText("  切換淺色模式")
+            self.btn_theme_toggle.setIcon(make_icon("sun", "#fbbf24", 15))
+        else:
+            self.btn_theme_toggle.setText("  切換深色模式")
+            self.btn_theme_toggle.setIcon(make_icon("moon", "#4f46e5", 15))
+
+        # Topbar buttons: Pull = Outline/Secondary, Push = Primary Solid
+        self.btn_pull.setIcon(make_icon("pull", ic_def, 15))
+        self.btn_push.setIcon(make_icon("push", "#ffffff", 15))
+        self.btn_refresh.setIcon(make_icon("refresh", ic_def, 16))
+
+        # Welcome buttons
+        self.btn_welcome_open.setIcon(make_icon("folder", ic_def, 16))
+        self.btn_welcome_wiz.setIcon(make_icon("wizard", "#ffffff", 16))
+
+        # Changes buttons
+        self.btn_commit_only.setIcon(make_icon("check", ic_def, 15))
+        self.btn_commit_push.setIcon(make_icon("push", "#ffffff", 15))
+        self.btn_open_file.setIcon(make_icon("edit", ic_def, 14))
+        self.btn_discard_file.setIcon(make_icon("undo", t["danger_soft_fg"], 14))
+        self.btn_abort_merge.setIcon(make_icon("undo", t["danger_soft_fg"], 15))
+        self.conflict_lbl.setStyleSheet(f"color: {t['warning_soft_fg']}; font-weight: 600;")
+
+        # Branches buttons
+        self.btn_new_branch.setIcon(make_icon("plus", ic_def, 15))
+        self.btn_merge_wizard.setIcon(make_icon("merge", "#ffffff", 15))
+        self.btn_stash.setIcon(make_icon("stash", ic_def, 15))
+        self.btn_stash_pop.setIcon(make_icon("undo", ic_def, 15))
+        self.btn_fetch.setIcon(make_icon("refresh", ic_def, 15))
+        self.btn_del_branch.setIcon(make_icon("trash", t["danger_soft_fg"], 14))
+        self.btn_rco_branch.setIcon(make_icon("pull", "#ffffff", 14))
+
+        # History search button
+        self.btn_search_hist.setIcon(make_icon("search", "#ffffff", 14))
+
+        # Diff highlighters
+        self._diff_highlighter.apply_theme(self.theme)
+        self._history_highlighter.apply_theme(self.theme)
+
+        # Re-polish active nav icon
+        self._switch_nav(self._active_page_idx)
+
+        # Refresh data rows so badges & table colors adapt immediately
+        if self.current_repo:
+            self.refresh_all()
+
+    # ------------------------------------------------------------------
+    # UI Construction (4px baseline grid: 4, 8, 12, 16, 20, 24)
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         central = QWidget()
@@ -177,10 +252,8 @@ class TeamGitWindow(QMainWindow):
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
-        # Left Navigation Sidebar
         shell.addWidget(self._build_sidebar())
 
-        # Right Main Column (TopBar + Content Stack + Console)
         right_col = QWidget()
         right_layout = QVBoxLayout(right_col)
         right_layout.setContentsMargins(0, 0, 0, 0)
@@ -188,31 +261,28 @@ class TeamGitWindow(QMainWindow):
 
         right_layout.addWidget(self._build_top_bar())
 
-        # Main vertical splitter: content area + collapsible console
         self.main_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.main_splitter.setHandleWidth(5)
+        self.main_splitter.setHandleWidth(6)
 
         content_wrap = QWidget()
         cw_layout = QVBoxLayout(content_wrap)
-        cw_layout.setContentsMargins(16, 14, 16, 10)
-        cw_layout.setSpacing(10)
+        cw_layout.setContentsMargins(20, 16, 20, 12)
+        cw_layout.setSpacing(12)
 
-        # Merge Conflict Banner (hidden unless merging)
+        # Merge Conflict Banner
         self.conflict_banner = QFrame()
         self.conflict_banner.setObjectName("ConflictBanner")
         cb_layout = QHBoxLayout(self.conflict_banner)
-        cb_layout.setContentsMargins(14, 10, 14, 10)
-        cb_layout.setSpacing(10)
+        cb_layout.setContentsMargins(16, 12, 16, 12)
+        cb_layout.setSpacing(12)
         self.conflict_lbl = QLabel("目前處於合併衝突狀態")
-        self.conflict_lbl.setStyleSheet("color: #fde68a; font-weight: 600;")
         self.conflict_lbl.setWordWrap(True)
         cb_layout.addWidget(self.conflict_lbl, 1)
 
-        btn_abort_merge = QPushButton("取消合併 (Abort)")
-        btn_abort_merge.setObjectName("DangerBtn")
-        btn_abort_merge.setIcon(make_icon("undo", "#fca5a5", 15))
-        btn_abort_merge.clicked.connect(self._do_abort_merge)
-        cb_layout.addWidget(btn_abort_merge)
+        self.btn_abort_merge = QPushButton(" 取消合併 (Abort)")
+        self.btn_abort_merge.setObjectName("DangerBtn")
+        self.btn_abort_merge.clicked.connect(self._do_abort_merge)
+        cb_layout.addWidget(self.btn_abort_merge)
         self.conflict_banner.hide()
         cw_layout.addWidget(self.conflict_banner)
 
@@ -228,11 +298,11 @@ class TeamGitWindow(QMainWindow):
         self.console_frame = QFrame()
         self.console_frame.setObjectName("Card")
         cf_layout = QVBoxLayout(self.console_frame)
-        cf_layout.setContentsMargins(12, 8, 12, 8)
-        cf_layout.setSpacing(6)
+        cf_layout.setContentsMargins(16, 10, 16, 12)
+        cf_layout.setSpacing(8)
         ch_row = QHBoxLayout()
         term_lbl = QLabel("Git 指令執行紀錄")
-        term_lbl.setStyleSheet("font-weight: 700; color: #cbd5e1;")
+        term_lbl.setObjectName("CardTitle")
         ch_row.addWidget(term_lbl)
         ch_row.addStretch()
         btn_clear_log = QPushButton("清除紀錄")
@@ -254,7 +324,6 @@ class TeamGitWindow(QMainWindow):
 
         shell.addWidget(right_col, 1)
 
-        # Status Bar
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_msg = QLabel("就緒")
@@ -265,27 +334,26 @@ class TeamGitWindow(QMainWindow):
         self.status_bar.addPermanentWidget(self.git_ver_lbl)
 
         self._set_repo_controls_enabled(False)
-        self._switch_nav(0)
 
     def _build_sidebar(self) -> QFrame:
         sb = QFrame()
         sb.setObjectName("Sidebar")
-        sb.setFixedWidth(244)
+        sb.setFixedWidth(252)
         v = QVBoxLayout(sb)
-        v.setContentsMargins(14, 16, 14, 14)
+        v.setContentsMargins(16, 20, 16, 16)
         v.setSpacing(12)
 
         # Brand Header
         brand_row = QHBoxLayout()
-        brand_row.setSpacing(10)
+        brand_row.setSpacing(12)
         logo_lbl = QLabel()
-        logo_lbl.setPixmap(make_app_logo_pixmap(36))
-        logo_lbl.setFixedSize(36, 36)
+        logo_lbl.setPixmap(make_app_logo_pixmap(38))
+        logo_lbl.setFixedSize(38, 38)
         brand_row.addWidget(logo_lbl)
 
         bt_col = QVBoxLayout()
         bt_col.setContentsMargins(0, 0, 0, 0)
-        bt_col.setSpacing(1)
+        bt_col.setSpacing(2)
         t1 = QLabel("TeamGit")
         t1.setObjectName("BrandTitle")
         t2 = QLabel("團隊共用 Git 桌面工具")
@@ -295,11 +363,13 @@ class TeamGitWindow(QMainWindow):
         brand_row.addLayout(bt_col, 1)
         v.addLayout(brand_row)
 
+        v.addSpacing(4)
+
         # Current Repository Card
         repo_card = QFrame()
         repo_card.setObjectName("RepoCard")
         rc_layout = QVBoxLayout(repo_card)
-        rc_layout.setContentsMargins(10, 10, 10, 10)
+        rc_layout.setContentsMargins(12, 12, 12, 12)
         rc_layout.setSpacing(8)
 
         rc_cap = QLabel("目前專案")
@@ -312,21 +382,18 @@ class TeamGitWindow(QMainWindow):
         rc_layout.addWidget(self.repo_combo)
 
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        btn_open = QPushButton("開啟")
-        btn_open.setIcon(make_icon("folder", "#cbd5e1", 14))
-        btn_open.setToolTip("選擇本機現有 Git 專案")
-        btn_open.clicked.connect(self._open_repo_dialog)
-        btn_row.addWidget(btn_open, 1)
+        btn_row.setSpacing(8)
+        self.btn_open_side = QPushButton(" 開啟")
+        self.btn_open_side.setToolTip("選擇本機現有 Git 專案")
+        self.btn_open_side.clicked.connect(self._open_repo_dialog)
+        btn_row.addWidget(self.btn_open_side, 1)
 
-        btn_wiz_sm = QPushButton("精靈")
-        btn_wiz_sm.setIcon(make_icon("wizard", "#93c5fd", 14))
-        btn_wiz_sm.setToolTip("建立共用 Repo / 同事 Clone / 修復權限")
-        btn_wiz_sm.clicked.connect(self._open_setup_wizard)
-        btn_row.addWidget(btn_wiz_sm, 1)
+        self.btn_wiz_side = QPushButton(" 精靈")
+        self.btn_wiz_side.setToolTip("建立共用 Repo / 同事 Clone / 修復權限")
+        self.btn_wiz_side.clicked.connect(self._open_setup_wizard)
+        btn_row.addWidget(self.btn_wiz_side, 1)
         rc_layout.addLayout(btn_row)
 
-        # Branch + sync status pills inside card
         self.branch_badge = QLabel("尚未開啟專案")
         self.branch_badge.setObjectName("BranchBadge")
         rc_layout.addWidget(self.branch_badge)
@@ -338,54 +405,54 @@ class TeamGitWindow(QMainWindow):
 
         v.addWidget(repo_card)
 
-        # Navigation Section
+        v.addSpacing(4)
         nav_cap = QLabel("工作區")
         nav_cap.setObjectName("SectionCaption")
         v.addWidget(nav_cap)
 
         self.nav_changes_btn = QPushButton("  變更與提交 (0)")
         self.nav_changes_btn.setObjectName("NavBtn")
-        self.nav_changes_btn.setIcon(make_icon("changes", "#94a3b8", 17))
         self.nav_changes_btn.setIconSize(QSize(17, 17))
         self.nav_changes_btn.clicked.connect(lambda: self._switch_nav(0))
         v.addWidget(self.nav_changes_btn)
 
         self.nav_branches_btn = QPushButton("  分支與合併")
         self.nav_branches_btn.setObjectName("NavBtn")
-        self.nav_branches_btn.setIcon(make_icon("branch", "#94a3b8", 17))
         self.nav_branches_btn.setIconSize(QSize(17, 17))
         self.nav_branches_btn.clicked.connect(lambda: self._switch_nav(1))
         v.addWidget(self.nav_branches_btn)
 
         self.nav_history_btn = QPushButton("  提交歷史")
         self.nav_history_btn.setObjectName("NavBtn")
-        self.nav_history_btn.setIcon(make_icon("history", "#94a3b8", 17))
         self.nav_history_btn.setIconSize(QSize(17, 17))
         self.nav_history_btn.clicked.connect(lambda: self._switch_nav(2))
         v.addWidget(self.nav_history_btn)
 
-        v.addSpacing(6)
+        v.addSpacing(8)
         tools_cap = QLabel("團隊工具")
         tools_cap.setObjectName("SectionCaption")
         v.addWidget(tools_cap)
 
-        btn_wizard_nav = QPushButton("  連線與權限精靈")
-        btn_wizard_nav.setObjectName("NavActionBtn")
-        btn_wizard_nav.setIcon(make_icon("wizard", "#93c5fd", 16))
-        btn_wizard_nav.clicked.connect(self._open_setup_wizard)
-        v.addWidget(btn_wizard_nav)
+        self.btn_wizard_nav = QPushButton("  連線與權限精靈")
+        self.btn_wizard_nav.setObjectName("NavActionBtn")
+        self.btn_wizard_nav.clicked.connect(self._open_setup_wizard)
+        v.addWidget(self.btn_wizard_nav)
 
         self.btn_azure = QPushButton("  同步 Azure DevOps")
         self.btn_azure.setObjectName("NavAzureBtn")
-        self.btn_azure.setIcon(make_icon("cloud", "#7dd3fc", 16))
         self.btn_azure.clicked.connect(self._open_azure_sync)
         v.addWidget(self.btn_azure)
 
         v.addStretch()
 
+        # Bottom utility controls (Theme Switcher + Log Console)
+        self.btn_theme_toggle = QPushButton("  切換淺色模式")
+        self.btn_theme_toggle.setObjectName("GhostBtn")
+        self.btn_theme_toggle.clicked.connect(self._toggle_theme)
+        v.addWidget(self.btn_theme_toggle)
+
         self.btn_toggle_console = QPushButton("  顯示指令紀錄")
         self.btn_toggle_console.setObjectName("GhostBtn")
-        self.btn_toggle_console.setIcon(make_icon("terminal", "#94a3b8", 15))
         self.btn_toggle_console.clicked.connect(self._toggle_console)
         v.addWidget(self.btn_toggle_console)
 
@@ -394,9 +461,9 @@ class TeamGitWindow(QMainWindow):
     def _build_top_bar(self) -> QFrame:
         top = QFrame()
         top.setObjectName("TopBar")
-        top.setFixedHeight(62)
+        top.setFixedHeight(68)
         h = QHBoxLayout(top)
-        h.setContentsMargins(18, 10, 18, 10)
+        h.setContentsMargins(20, 12, 20, 12)
         h.setSpacing(10)
 
         title_col = QVBoxLayout()
@@ -411,24 +478,21 @@ class TeamGitWindow(QMainWindow):
         title_col.addWidget(self.remote_info_lbl)
         h.addLayout(title_col, 1)
 
+        # Shadcn/ui hierarchy: Pull = Outline/Secondary, Push = Primary Solid
         self.btn_pull = QPushButton(" 拉取 (Pull)")
-        self.btn_pull.setObjectName("PrimaryBtn")
-        self.btn_pull.setIcon(make_icon("pull", "#ffffff", 15))
-        self.btn_pull.setMinimumHeight(34)
+        self.btn_pull.setMinimumHeight(36)
         self.btn_pull.clicked.connect(self._do_pull)
         h.addWidget(self.btn_pull)
 
         self.btn_push = QPushButton(" 推送 (Push)")
         self.btn_push.setObjectName("PrimaryBtn")
-        self.btn_push.setIcon(make_icon("push", "#ffffff", 15))
-        self.btn_push.setMinimumHeight(34)
+        self.btn_push.setMinimumHeight(36)
         self.btn_push.clicked.connect(self._do_push)
         h.addWidget(self.btn_push)
 
         self.btn_refresh = QPushButton("")
-        self.btn_refresh.setIcon(make_icon("refresh", "#cbd5e1", 16))
         self.btn_refresh.setToolTip("重新整理 (F5)")
-        self.btn_refresh.setFixedSize(36, 34)
+        self.btn_refresh.setFixedSize(36, 36)
         self.btn_refresh.clicked.connect(self.refresh_all)
         h.addWidget(self.btn_refresh)
 
@@ -443,17 +507,17 @@ class TeamGitWindow(QMainWindow):
         card.setObjectName("HeroCard")
         card.setFixedWidth(560)
         cv = QVBoxLayout(card)
-        cv.setContentsMargins(36, 36, 36, 36)
-        cv.setSpacing(14)
+        cv.setContentsMargins(40, 40, 40, 40)
+        cv.setSpacing(16)
         cv.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
         logo = QLabel()
-        logo.setPixmap(make_app_logo_pixmap(68))
+        logo.setPixmap(make_app_logo_pixmap(72))
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cv.addWidget(logo)
 
         h1 = QLabel("歡迎使用 TeamGit")
-        h1.setStyleSheet("font-size: 22px; font-weight: 700; color: #f8fafc;")
+        h1.setStyleSheet("font-size: 24px; font-weight: 700;")
         h1.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cv.addWidget(h1)
 
@@ -471,18 +535,16 @@ class TeamGitWindow(QMainWindow):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(12)
 
-        b_open = QPushButton(" 開啟本機現有專案")
-        b_open.setIcon(make_icon("folder", "#e2e8f0", 16))
-        b_open.setMinimumHeight(42)
-        b_open.clicked.connect(self._open_repo_dialog)
-        btn_row.addWidget(b_open, 1)
+        self.btn_welcome_open = QPushButton(" 開啟本機現有專案")
+        self.btn_welcome_open.setMinimumHeight(44)
+        self.btn_welcome_open.clicked.connect(self._open_repo_dialog)
+        btn_row.addWidget(self.btn_welcome_open, 1)
 
-        b_wiz = QPushButton(" 啟動連線精靈")
-        b_wiz.setObjectName("PrimaryBtn")
-        b_wiz.setIcon(make_icon("wizard", "#ffffff", 16))
-        b_wiz.setMinimumHeight(42)
-        b_wiz.clicked.connect(self._open_setup_wizard)
-        btn_row.addWidget(b_wiz, 1)
+        self.btn_welcome_wiz = QPushButton(" 啟動連線精靈")
+        self.btn_welcome_wiz.setObjectName("PrimaryBtn")
+        self.btn_welcome_wiz.setMinimumHeight(44)
+        self.btn_welcome_wiz.clicked.connect(self._open_setup_wizard)
+        btn_row.addWidget(self.btn_welcome_wiz, 1)
 
         cv.addLayout(btn_row)
         outer.addWidget(card)
@@ -503,6 +565,7 @@ class TeamGitWindow(QMainWindow):
         titles = ["變更與提交", "分支與合併", "提交歷史"]
         self.page_title_lbl.setText(titles[idx])
 
+        t = get_tokens(self.theme)
         nav_items = [
             (self.nav_changes_btn, "changes"),
             (self.nav_branches_btn, "branch"),
@@ -511,7 +574,7 @@ class TeamGitWindow(QMainWindow):
         for i, (btn, icon_name) in enumerate(nav_items):
             active = i == idx
             btn.setProperty("active", active)
-            btn.setIcon(make_icon(icon_name, "#60a5fa" if active else "#94a3b8", 17))
+            btn.setIcon(make_icon(icon_name, t["icon_active"] if active else t["icon_muted"], 17))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
@@ -522,24 +585,23 @@ class TeamGitWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(8)
+        splitter.setHandleWidth(12)
 
         # Left Pane: Changed Files + Commit Box
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 2, 0)
-        lv.setSpacing(10)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(12)
 
-        # Files Card
         files_card = QFrame()
         files_card.setObjectName("Card")
         fv = QVBoxLayout(files_card)
-        fv.setContentsMargins(12, 10, 12, 10)
+        fv.setContentsMargins(16, 12, 16, 12)
         fv.setSpacing(8)
 
         hdr = QHBoxLayout()
         self.changes_count_lbl = QLabel("變更檔案 (0)")
-        self.changes_count_lbl.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        self.changes_count_lbl.setObjectName("CardTitle")
         hdr.addWidget(self.changes_count_lbl)
         hdr.addStretch()
 
@@ -561,16 +623,15 @@ class TeamGitWindow(QMainWindow):
         fv.addWidget(self.changes_list, 1)
         lv.addWidget(files_card, 1)
 
-        # Commit Card
         commit_card = QFrame()
         commit_card.setObjectName("Card")
         cv = QVBoxLayout(commit_card)
-        cv.setContentsMargins(12, 12, 12, 12)
-        cv.setSpacing(8)
+        cv.setContentsMargins(16, 14, 16, 14)
+        cv.setSpacing(10)
 
         cm_hdr = QHBoxLayout()
         cm_lbl = QLabel("提交說明 (Commit Message)")
-        cm_lbl.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        cm_lbl.setObjectName("CardTitle")
         cm_hdr.addWidget(cm_lbl)
         cm_hdr.addStretch()
         cm_tip = QLabel("Ctrl+Enter 快速提交")
@@ -580,21 +641,19 @@ class TeamGitWindow(QMainWindow):
 
         self.commit_msg_edit = QPlainTextEdit()
         self.commit_msg_edit.setPlaceholderText("輸入這次修改了什麼（例如：修正報表匯出欄位對齊）...")
-        self.commit_msg_edit.setMaximumHeight(88)
+        self.commit_msg_edit.setMaximumHeight(92)
         cv.addWidget(self.commit_msg_edit)
 
         c_btns = QHBoxLayout()
         c_btns.setSpacing(8)
         self.btn_commit_only = QPushButton(" 僅提交")
-        self.btn_commit_only.setIcon(make_icon("check", "#e2e8f0", 15))
-        self.btn_commit_only.setMinimumHeight(38)
+        self.btn_commit_only.setMinimumHeight(40)
         self.btn_commit_only.clicked.connect(lambda: self._do_commit(push_after=False))
         c_btns.addWidget(self.btn_commit_only, 1)
 
         self.btn_commit_push = QPushButton(" 提交並推送 (Commit && Push)")
         self.btn_commit_push.setObjectName("SuccessBtn")
-        self.btn_commit_push.setIcon(make_icon("push", "#ffffff", 15))
-        self.btn_commit_push.setMinimumHeight(38)
+        self.btn_commit_push.setMinimumHeight(40)
         self.btn_commit_push.clicked.connect(lambda: self._do_commit(push_after=True))
         c_btns.addWidget(self.btn_commit_push, 2)
         cv.addLayout(c_btns)
@@ -606,13 +665,13 @@ class TeamGitWindow(QMainWindow):
         diff_card = QFrame()
         diff_card.setObjectName("Card")
         rv = QVBoxLayout(diff_card)
-        rv.setContentsMargins(12, 10, 12, 10)
-        rv.setSpacing(8)
+        rv.setContentsMargins(16, 12, 16, 12)
+        rv.setSpacing(10)
 
         dh = QHBoxLayout()
         dh.setSpacing(8)
         self.diff_file_lbl = QLabel("請點選左側檔案查看程式碼差異 (Diff)")
-        self.diff_file_lbl.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        self.diff_file_lbl.setObjectName("CardTitle")
         dh.addWidget(self.diff_file_lbl, 1)
 
         self.diff_delta_lbl = QLabel("")
@@ -621,13 +680,11 @@ class TeamGitWindow(QMainWindow):
         dh.addWidget(self.diff_delta_lbl)
 
         self.btn_open_file = QPushButton(" 編輯")
-        self.btn_open_file.setIcon(make_icon("edit", "#cbd5e1", 14))
         self.btn_open_file.clicked.connect(self._open_selected_file)
         dh.addWidget(self.btn_open_file)
 
         self.btn_discard_file = QPushButton(" 還原")
         self.btn_discard_file.setObjectName("DangerBtn")
-        self.btn_discard_file.setIcon(make_icon("undo", "#fca5a5", 14))
         self.btn_discard_file.clicked.connect(self._discard_selected_file)
         dh.addWidget(self.btn_discard_file)
         rv.addLayout(dh)
@@ -640,11 +697,11 @@ class TeamGitWindow(QMainWindow):
         if not diff_font.exactMatch():
             diff_font = QFont("Consolas", 10)
         self.diff_viewer.setFont(diff_font)
-        self._diff_highlighter = DiffHighlighter(self.diff_viewer.document())
+        self._diff_highlighter = DiffHighlighter(self.diff_viewer.document(), theme=self.theme)
         rv.addWidget(self.diff_viewer, 1)
 
         splitter.addWidget(diff_card)
-        splitter.setSizes([410, 640])
+        splitter.setSizes([420, 640])
         layout.addWidget(splitter, 1)
         return w
 
@@ -653,60 +710,58 @@ class TeamGitWindow(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
+        v.setSpacing(12)
 
-        # Action Toolbar Card
         bar_card = QFrame()
         bar_card.setObjectName("Card")
         bar = QHBoxLayout(bar_card)
-        bar.setContentsMargins(12, 10, 12, 10)
+        bar.setContentsMargins(16, 12, 16, 12)
         bar.setSpacing(8)
 
-        self.btn_new_branch = QPushButton(" 建立新分支")
-        self.btn_new_branch.setObjectName("PrimaryBtn")
-        self.btn_new_branch.setIcon(make_icon("plus", "#ffffff", 15))
-        self.btn_new_branch.clicked.connect(self._do_create_branch)
-        bar.addWidget(self.btn_new_branch)
-
+        # Hierarchy: Merge into main = Primary/Success CTA; others = Secondary/Outline
         self.btn_merge_wizard = QPushButton(" 一鍵合併回 main")
         self.btn_merge_wizard.setObjectName("SuccessBtn")
-        self.btn_merge_wizard.setIcon(make_icon("merge", "#ffffff", 15))
+        self.btn_merge_wizard.setMinimumHeight(36)
         self.btn_merge_wizard.clicked.connect(self._open_merge_wizard)
         bar.addWidget(self.btn_merge_wizard)
+
+        self.btn_new_branch = QPushButton(" 建立新分支")
+        self.btn_new_branch.setMinimumHeight(36)
+        self.btn_new_branch.clicked.connect(self._do_create_branch)
+        bar.addWidget(self.btn_new_branch)
 
         bar.addSpacing(8)
 
         self.btn_stash = QPushButton(" 暫存修改 (Stash)")
-        self.btn_stash.setIcon(make_icon("stash", "#cbd5e1", 15))
+        self.btn_stash.setMinimumHeight(36)
         self.btn_stash.clicked.connect(self._do_stash_push)
         bar.addWidget(self.btn_stash)
 
         self.btn_stash_pop = QPushButton(" 取回暫存 (Pop)")
-        self.btn_stash_pop.setIcon(make_icon("undo", "#cbd5e1", 15))
+        self.btn_stash_pop.setMinimumHeight(36)
         self.btn_stash_pop.clicked.connect(self._do_stash_pop)
         bar.addWidget(self.btn_stash_pop)
 
         bar.addStretch()
 
         self.btn_fetch = QPushButton(" 抓取遠端分支")
-        self.btn_fetch.setIcon(make_icon("refresh", "#cbd5e1", 15))
+        self.btn_fetch.setMinimumHeight(36)
         self.btn_fetch.clicked.connect(self._do_fetch)
         bar.addWidget(self.btn_fetch)
         v.addWidget(bar_card)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.setHandleWidth(8)
+        splitter.setHandleWidth(12)
 
-        # Local branches card
         local_card = QFrame()
         local_card.setObjectName("Card")
         lv = QVBoxLayout(local_card)
-        lv.setContentsMargins(12, 10, 12, 10)
-        lv.setSpacing(8)
+        lv.setContentsMargins(16, 12, 16, 12)
+        lv.setSpacing(10)
 
         lh = QHBoxLayout()
         lt = QLabel("本機分支")
-        lt.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        lt.setObjectName("CardTitle")
         lh.addWidget(lt)
         lh_tip = QLabel("點兩下即可快速切換")
         lh_tip.setObjectName("MutedLabel")
@@ -719,11 +774,10 @@ class TeamGitWindow(QMainWindow):
         btn_m = QPushButton("合併到目前分支")
         btn_m.clicked.connect(self._merge_selected_local)
         lh.addWidget(btn_m)
-        btn_del = QPushButton(" 刪除")
-        btn_del.setObjectName("DangerBtn")
-        btn_del.setIcon(make_icon("trash", "#fca5a5", 14))
-        btn_del.clicked.connect(self._delete_selected_local)
-        lh.addWidget(btn_del)
+        self.btn_del_branch = QPushButton(" 刪除")
+        self.btn_del_branch.setObjectName("DangerBtn")
+        self.btn_del_branch.clicked.connect(self._delete_selected_local)
+        lh.addWidget(self.btn_del_branch)
         lv.addLayout(lh)
 
         self.local_branch_table = self._make_modern_table(["分支名稱", "狀態", "追蹤遠端", "Hash", "最新提交訊息"], stretch_col=4)
@@ -731,23 +785,21 @@ class TeamGitWindow(QMainWindow):
         lv.addWidget(self.local_branch_table, 1)
         splitter.addWidget(local_card)
 
-        # Remote branches card
         remote_card = QFrame()
         remote_card.setObjectName("Card")
         rv = QVBoxLayout(remote_card)
-        rv.setContentsMargins(12, 10, 12, 10)
-        rv.setSpacing(8)
+        rv.setContentsMargins(16, 12, 16, 12)
+        rv.setSpacing(10)
 
         rh = QHBoxLayout()
         rt = QLabel("遠端分支（團隊共用資料夾 / Azure）")
-        rt.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        rt.setObjectName("CardTitle")
         rh.addWidget(rt)
         rh.addStretch()
-        btn_rco = QPushButton(" 拉取並切換到此分支")
-        btn_rco.setObjectName("PrimaryBtn")
-        btn_rco.setIcon(make_icon("pull", "#ffffff", 14))
-        btn_rco.clicked.connect(self._checkout_selected_remote)
-        rh.addWidget(btn_rco)
+        self.btn_rco_branch = QPushButton(" 拉取並切換到此分支")
+        self.btn_rco_branch.setObjectName("PrimaryBtn")
+        self.btn_rco_branch.clicked.connect(self._checkout_selected_remote)
+        rh.addWidget(self.btn_rco_branch)
         rv.addLayout(rh)
 
         self.remote_branch_table = self._make_modern_table(["遠端分支名稱", "Hash", "最新提交訊息"], stretch_col=2)
@@ -763,12 +815,12 @@ class TeamGitWindow(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
+        v.setSpacing(12)
 
         bar_card = QFrame()
         bar_card.setObjectName("Card")
         bar = QHBoxLayout(bar_card)
-        bar.setContentsMargins(12, 10, 12, 10)
+        bar.setContentsMargins(16, 12, 16, 12)
         bar.setSpacing(8)
 
         self.log_search_edit = QLineEdit()
@@ -781,20 +833,19 @@ class TeamGitWindow(QMainWindow):
         self.log_limit_combo.currentIndexChanged.connect(self._refresh_history)
         bar.addWidget(self.log_limit_combo)
 
-        btn_search = QPushButton(" 搜尋")
-        btn_search.setObjectName("PrimaryBtn")
-        btn_search.setIcon(make_icon("search", "#ffffff", 14))
-        btn_search.clicked.connect(self._refresh_history)
-        bar.addWidget(btn_search)
+        self.btn_search_hist = QPushButton(" 搜尋")
+        self.btn_search_hist.setObjectName("PrimaryBtn")
+        self.btn_search_hist.clicked.connect(self._refresh_history)
+        bar.addWidget(self.btn_search_hist)
         v.addWidget(bar_card)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.setHandleWidth(8)
+        splitter.setHandleWidth(12)
 
         hist_card = QFrame()
         hist_card.setObjectName("Card")
         hv = QVBoxLayout(hist_card)
-        hv.setContentsMargins(10, 10, 10, 10)
+        hv.setContentsMargins(12, 12, 12, 12)
         self.history_table = self._make_modern_table(["分支圖", "Hash", "分支 / 標籤", "提交訊息", "作者", "時間"], stretch_col=3)
         self.history_table.currentCellChanged.connect(self._on_commit_selected)
         hv.addWidget(self.history_table)
@@ -803,10 +854,10 @@ class TeamGitWindow(QMainWindow):
         detail_card = QFrame()
         detail_card.setObjectName("Card")
         dv = QVBoxLayout(detail_card)
-        dv.setContentsMargins(12, 10, 12, 10)
-        dv.setSpacing(6)
+        dv.setContentsMargins(16, 12, 16, 12)
+        dv.setSpacing(8)
         dl = QLabel("Commit 變更詳情")
-        dl.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        dl.setObjectName("CardTitle")
         dv.addWidget(dl)
 
         self.commit_detail_viewer = QPlainTextEdit()
@@ -816,7 +867,7 @@ class TeamGitWindow(QMainWindow):
         if not mono_font.exactMatch():
             mono_font = QFont("Consolas", 10)
         self.commit_detail_viewer.setFont(mono_font)
-        self._history_highlighter = DiffHighlighter(self.commit_detail_viewer.document())
+        self._history_highlighter = DiffHighlighter(self.commit_detail_viewer.document(), theme=self.theme)
         dv.addWidget(self.commit_detail_viewer, 1)
         splitter.addWidget(detail_card)
 
@@ -833,7 +884,7 @@ class TeamGitWindow(QMainWindow):
         tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         tbl.verticalHeader().setVisible(False)
-        tbl.verticalHeader().setDefaultSectionSize(34)
+        tbl.verticalHeader().setDefaultSectionSize(36)
         hh = tbl.horizontalHeader()
         hh.setHighlightSections(False)
         for i in range(len(headers)):
@@ -971,6 +1022,7 @@ class TeamGitWindow(QMainWindow):
         self.status_msg.setText(f"已更新：{self.current_repo}")
 
     def _refresh_status_and_changes(self) -> None:
+        t = get_tokens(self.theme)
         status = self.git.get_status(self.current_repo)
         self.current_status = status
 
@@ -985,8 +1037,8 @@ class TeamGitWindow(QMainWindow):
             if parts:
                 self.sync_badge.setText("  ".join(parts))
                 self.sync_badge.setStyleSheet(
-                    "background-color: #2f230a; border: 1px solid #b45309; "
-                    "border-radius: 11px; padding: 4px 10px; color: #fcd34d; font-size: 12px; font-weight: 600;"
+                    f"background-color: {t['warning_soft_bg']}; border: 1px solid {t['warning_soft_border']}; "
+                    f"border-radius: 8px; padding: 4px 10px; color: {t['warning_soft_fg']}; font-size: 12px; font-weight: 600;"
                 )
             else:
                 self.sync_badge.setText("已與團隊同步")
@@ -995,8 +1047,8 @@ class TeamGitWindow(QMainWindow):
         else:
             self.sync_badge.setText("本機分支（未綁遠端）")
             self.sync_badge.setStyleSheet(
-                "background-color: #1b2234; border: 1px solid #2b354d; "
-                "border-radius: 11px; padding: 4px 10px; color: #94a3b8; font-size: 12px; font-weight: 600;"
+                f"background-color: {t['card']}; border: 1px solid {t['border']}; "
+                f"border-radius: 8px; padding: 4px 10px; color: {t['fg_muted']}; font-size: 12px; font-weight: 600;"
             )
             self.sync_badge.show()
 
@@ -1005,7 +1057,6 @@ class TeamGitWindow(QMainWindow):
         self.remote_info_lbl.setText(f"團隊共用：{origin_url}    •    Azure：{azure_url}")
         self.remote_info_lbl.setToolTip(f"origin: {origin_url}\nazure: {azure_url}")
 
-        # Conflict banner
         if status.is_merging:
             c_count = len(status.conflicted_files)
             if c_count > 0:
@@ -1022,7 +1073,6 @@ class TeamGitWindow(QMainWindow):
         else:
             self.conflict_banner.hide()
 
-        # Preserve previously selected file path
         prev_path = ""
         cur_item = self.changes_list.currentItem()
         if cur_item:
@@ -1035,7 +1085,7 @@ class TeamGitWindow(QMainWindow):
         for idx, ch in enumerate(status.changes):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, ch)
-            row_widget = FileChangeRowWidget(ch, checked=True)
+            row_widget = FileChangeRowWidget(ch, checked=True, theme=self.theme)
             item.setSizeHint(row_widget.sizeHint())
             self.changes_list.addItem(item)
             self.changes_list.setItemWidget(item, row_widget)
@@ -1054,6 +1104,7 @@ class TeamGitWindow(QMainWindow):
             self.diff_viewer.setPlainText("")
 
     def _refresh_branches(self) -> None:
+        t = get_tokens(self.theme)
         local_b, remote_b = self.git.get_branches(self.current_repo)
         self.local_branches = local_b
         self.remote_branches = remote_b
@@ -1067,21 +1118,21 @@ class TeamGitWindow(QMainWindow):
                 f = name_item.font()
                 f.setBold(True)
                 name_item.setFont(f)
-                name_item.setForeground(QColor("#60a5fa"))
+                name_item.setForeground(QColor(t["primary"]))
             self.local_branch_table.setItem(r, 0, name_item)
 
             st_item = QTableWidgetItem("● 目前使用" if b.is_current else "")
             if b.is_current:
-                st_item.setForeground(QColor("#4ade80"))
+                st_item.setForeground(QColor(t["ref_fg"]))
             self.local_branch_table.setItem(r, 1, st_item)
 
             up_item = QTableWidgetItem(b.upstream)
-            up_item.setForeground(QColor("#94a3b8"))
+            up_item.setForeground(QColor(t["fg_muted"]))
             self.local_branch_table.setItem(r, 2, up_item)
 
             h_item = QTableWidgetItem(b.commit_hash)
             h_item.setFont(mono)
-            h_item.setForeground(QColor("#c4b5fd"))
+            h_item.setForeground(QColor(t["hash_fg"]))
             self.local_branch_table.setItem(r, 3, h_item)
 
             self.local_branch_table.setItem(r, 4, QTableWidgetItem(b.subject))
@@ -1089,12 +1140,12 @@ class TeamGitWindow(QMainWindow):
         self.remote_branch_table.setRowCount(len(remote_b))
         for r, b in enumerate(remote_b):
             rn_item = QTableWidgetItem(b.name)
-            rn_item.setForeground(QColor("#7dd3fc"))
+            rn_item.setForeground(QColor(t["remote_fg"]))
             self.remote_branch_table.setItem(r, 0, rn_item)
 
             rh_item = QTableWidgetItem(b.commit_hash)
             rh_item.setFont(mono)
-            rh_item.setForeground(QColor("#c4b5fd"))
+            rh_item.setForeground(QColor(t["hash_fg"]))
             self.remote_branch_table.setItem(r, 1, rh_item)
 
             self.remote_branch_table.setItem(r, 2, QTableWidgetItem(b.subject))
@@ -1102,6 +1153,7 @@ class TeamGitWindow(QMainWindow):
     def _refresh_history(self) -> None:
         if not self.current_repo:
             return
+        t = get_tokens(self.theme)
         limits = [60, 150, 300]
         limit = limits[max(0, self.log_limit_combo.currentIndex())]
         search = self.log_search_edit.text().strip()
@@ -1113,17 +1165,17 @@ class TeamGitWindow(QMainWindow):
         for r, e in enumerate(entries):
             g_item = QTableWidgetItem(e.graph)
             g_item.setFont(mono)
-            g_item.setForeground(QColor("#38bdf8"))
+            g_item.setForeground(QColor(t["graph_fg"]))
             self.history_table.setItem(r, 0, g_item)
 
             h_item = QTableWidgetItem(e.short_hash)
             h_item.setFont(mono)
-            h_item.setForeground(QColor("#c4b5fd"))
+            h_item.setForeground(QColor(t["hash_fg"]))
             self.history_table.setItem(r, 1, h_item)
 
             ref_item = QTableWidgetItem(e.refs)
             if e.refs:
-                ref_item.setForeground(QColor("#4ade80"))
+                ref_item.setForeground(QColor(t["ref_fg"]))
                 f = ref_item.font()
                 f.setBold(True)
                 ref_item.setFont(f)
@@ -1132,11 +1184,11 @@ class TeamGitWindow(QMainWindow):
             self.history_table.setItem(r, 3, QTableWidgetItem(e.subject))
 
             a_item = QTableWidgetItem(e.author)
-            a_item.setForeground(QColor("#94a3b8"))
+            a_item.setForeground(QColor(t["fg_muted"]))
             self.history_table.setItem(r, 4, a_item)
 
             d_item = QTableWidgetItem(e.rel_date)
-            d_item.setForeground(QColor("#64748b"))
+            d_item.setForeground(QColor(t["fg_muted"]))
             self.history_table.setItem(r, 5, d_item)
 
         if entries:
@@ -1153,11 +1205,11 @@ class TeamGitWindow(QMainWindow):
         ch: FileChange = current.data(Qt.ItemDataRole.UserRole)
         if not ch:
             return
+        t = get_tokens(self.theme)
         self.diff_file_lbl.setText(ch.path)
         diff_text = self.git.get_file_diff(self.current_repo, ch)
         self.diff_viewer.setPlainText(diff_text)
 
-        # Compute +added / -removed delta lines
         adds = 0
         dels = 0
         for line in diff_text.splitlines():
@@ -1167,7 +1219,8 @@ class TeamGitWindow(QMainWindow):
                 dels += 1
         if adds or dels:
             self.diff_delta_lbl.setText(
-                f"<span style='color:#4ade80;'>+{adds}</span>  <span style='color:#f87171;'>-{dels}</span>"
+                f"<span style='color:{t['diff_add_fg']};'>+{adds}</span>  "
+                f"<span style='color:{t['diff_del_fg']};'>-{dels}</span>"
             )
             self.diff_delta_lbl.show()
         else:
@@ -1206,14 +1259,15 @@ class TeamGitWindow(QMainWindow):
         ch = self._get_selected_change()
         if not ch:
             return
+        t = get_tokens(self.theme)
         menu = QMenu(self)
         act_open = QAction("開啟檔案編輯", self)
-        act_open.setIcon(make_icon("edit", "#cbd5e1", 14))
+        act_open.setIcon(make_icon("edit", t["icon_default"], 14))
         act_open.triggered.connect(self._open_selected_file)
         menu.addAction(act_open)
 
         act_explorer = QAction("在檔案總管中顯示", self)
-        act_explorer.setIcon(make_icon("folder", "#cbd5e1", 14))
+        act_explorer.setIcon(make_icon("folder", t["icon_default"], 14))
         act_explorer.triggered.connect(self._reveal_selected_file)
         menu.addAction(act_explorer)
 
@@ -1223,7 +1277,7 @@ class TeamGitWindow(QMainWindow):
 
         menu.addSeparator()
         act_discard = QAction("還原此檔案變更 (Discard)", self)
-        act_discard.setIcon(make_icon("undo", "#fca5a5", 14))
+        act_discard.setIcon(make_icon("undo", t["danger_soft_fg"], 14))
         act_discard.triggered.connect(self._discard_selected_file)
         menu.addAction(act_discard)
 
@@ -1327,6 +1381,7 @@ class TeamGitWindow(QMainWindow):
                 self.git,
                 current_repo=self.current_repo,
                 last_shared_dir=self.config.get_last_shared_dir(),
+                theme=self.theme,
                 parent=self,
             )
             dlg.tabs.setCurrentIndex(3)
@@ -1564,6 +1619,7 @@ class TeamGitWindow(QMainWindow):
         dlg = MergeWizardDialog(
             local_branches=names,
             current_branch=self.current_status.branch,
+            theme=self.theme,
             parent=self,
         )
         if dlg.exec() != MergeWizardDialog.DialogCode.Accepted:
@@ -1618,6 +1674,7 @@ class TeamGitWindow(QMainWindow):
             last_shared_dir=self.config.get_last_shared_dir(),
             on_repo_ready=self.load_repo,
             on_shared_used=self.config.set_last_shared_dir,
+            theme=self.theme,
             parent=self,
         )
         dlg.exec()
@@ -1632,6 +1689,7 @@ class TeamGitWindow(QMainWindow):
             repo_path=self.current_repo,
             current_branch=self.current_status.branch,
             local_branches=[b.name for b in self.local_branches],
+            theme=self.theme,
             parent=self,
         )
         dlg.exec()
@@ -1643,7 +1701,6 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("TeamGit")
     app.setWindowIcon(make_app_icon())
-    app.setStyleSheet(APP_STYLESHEET)
 
     win = TeamGitWindow()
     win.show()

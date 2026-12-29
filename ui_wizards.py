@@ -7,7 +7,6 @@ from typing import Callable
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -27,14 +26,14 @@ from PySide6.QtWidgets import (
 
 from git_service import GitResult, GitService, normalize_git_path
 from ui_icons import make_app_icon, make_icon
-from ui_theme import ModernCheckBox, enable_windows_dark_titlebar
+from ui_theme import ModernCheckBox, enable_windows_titlebar_theme, get_tokens
 
 
 def _make_dialog_header(icon_name: str, icon_color: str, title: str, subtitle: str) -> QFrame:
     hdr = QFrame()
     hdr.setObjectName("DialogHeader")
     h = QHBoxLayout(hdr)
-    h.setContentsMargins(18, 14, 18, 14)
+    h.setContentsMargins(20, 16, 20, 16)
     h.setSpacing(12)
 
     ic = QLabel()
@@ -66,6 +65,7 @@ class SetupWizardDialog(QDialog):
         last_shared_dir: str = "",
         on_repo_ready: Callable[[str], None] | None = None,
         on_shared_used: Callable[[str], None] | None = None,
+        theme: str = "dark",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -74,10 +74,12 @@ class SetupWizardDialog(QDialog):
         self.last_shared_dir = last_shared_dir
         self.on_repo_ready = on_repo_ready
         self.on_shared_used = on_shared_used
+        self.theme = theme
+        t = get_tokens(theme)
 
         self.setWindowTitle("連線精靈 — 共用資料夾 Git 設定")
         self.setWindowIcon(make_app_icon())
-        self.resize(780, 610)
+        self.resize(780, 620)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -86,7 +88,7 @@ class SetupWizardDialog(QDialog):
         root.addWidget(
             _make_dialog_header(
                 "wizard",
-                "#60a5fa",
+                t["primary"],
                 "連線與權限設定精靈",
                 "選擇符合你目前情境的分頁，自動處理 Windows 共用資料夾權限 (safe.directory) 與遠端綁定。",
             )
@@ -94,7 +96,7 @@ class SetupWizardDialog(QDialog):
 
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
 
         self.tabs = QTabWidget()
@@ -110,7 +112,7 @@ class SetupWizardDialog(QDialog):
 
         self.output_box = QPlainTextEdit()
         self.output_box.setReadOnly(True)
-        self.output_box.setMaximumHeight(125)
+        self.output_box.setMaximumHeight(124)
         self.output_box.setFont(QFont("Consolas", 9))
         layout.addWidget(self.output_box)
 
@@ -122,11 +124,11 @@ class SetupWizardDialog(QDialog):
         layout.addLayout(btn_row)
 
         root.addWidget(body, 1)
-        enable_windows_dark_titlebar(self)
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        enable_windows_dark_titlebar(self)
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
 
     def _append_out(self, text: str) -> None:
         self.output_box.appendPlainText(text)
@@ -153,7 +155,6 @@ class SetupWizardDialog(QDialog):
             chosen = os.path.join(chosen, src_name)
         target_edit.setText(chosen)
 
-    # --- Tab 1: Create Bare Repo ---
     def _build_create_bare_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
@@ -195,9 +196,11 @@ class SetupWizardDialog(QDialog):
         v.addLayout(form)
 
         self.bare_reconfig_chk = ModernCheckBox(
-            "建立後，自動將此本機專案的 origin 指向共用資料夾，並把原本的 Azure origin 改名保留為「azure」（推薦）"
+            "建立後，自動將此本機專案的 origin 指向共用資料夾，並把原本的 Azure origin 改名保留為「azure」（推薦）",
+            theme=self.theme,
         )
         self.bare_reconfig_chk.setChecked(True)
+        self.bare_reconfig_chk.setMinimumHeight(24)
         v.addWidget(self.bare_reconfig_chk)
 
         run_btn = QPushButton(" 建立共用 Bare Repo")
@@ -224,7 +227,6 @@ class SetupWizardDialog(QDialog):
         )
         self._show_result(res, repo_to_open=src if res.ok else "")
 
-    # --- Tab 2: Clone Shared Repo ---
     def _build_clone_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
@@ -293,7 +295,6 @@ class SetupWizardDialog(QDialog):
         res = self.git.clone_shared_repo(src, dst)
         self._show_result(res, repo_to_open=dst if res.ok else "")
 
-    # --- Tab 3: Reconnect Existing Repo ---
     def _build_reconnect_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
@@ -352,7 +353,6 @@ class SetupWizardDialog(QDialog):
         res = self.git.connect_existing_to_shared(local, shared)
         self._show_result(res, repo_to_open=local if res.ok else "")
 
-    # --- Tab 4: Fix Permissions & Git User ---
     def _build_fix_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
@@ -439,12 +439,15 @@ class AzureSyncDialog(QDialog):
         repo_path: str,
         current_branch: str,
         local_branches: list[str],
+        theme: str = "dark",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.git = git_service
         self.repo_path = repo_path
+        self.theme = theme
         self.did_sync = False
+        t = get_tokens(theme)
 
         self.setWindowTitle("同步 Azure DevOps")
         self.setWindowIcon(make_app_icon())
@@ -457,7 +460,7 @@ class AzureSyncDialog(QDialog):
         root.addWidget(
             _make_dialog_header(
                 "cloud",
-                "#38bdf8",
+                t["azure"],
                 "Azure DevOps 雙向同步",
                 "可連上 Azure DevOps 的成員可使用此介面，將團隊共用資料夾的最新進度推回 Azure 或從 Azure 拉回。",
             )
@@ -465,7 +468,7 @@ class AzureSyncDialog(QDialog):
 
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
 
         remotes = self.git.get_remotes(repo_path)
@@ -477,7 +480,7 @@ class AzureSyncDialog(QDialog):
         form.setSpacing(8)
         lbl_origin = QLabel(origin_url)
         lbl_origin.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        lbl_origin.setStyleSheet("color: #93c5fd;")
+        lbl_origin.setStyleSheet(f"color: {t['primary']}; font-weight: 600;")
         form.addRow("團隊共用 (origin)：", lbl_origin)
 
         az_row = QHBoxLayout()
@@ -510,14 +513,13 @@ class AzureSyncDialog(QDialog):
         btn_push_az = QPushButton(" 團隊最新進度 ➔ 推回 Azure\n (Pull origin → Push azure)")
         btn_push_az.setObjectName("AzureBtn")
         btn_push_az.setIcon(make_icon("push", "#ffffff", 18))
-        btn_push_az.setMinimumHeight(54)
+        btn_push_az.setMinimumHeight(56)
         btn_push_az.clicked.connect(self._push_to_azure)
         action_row.addWidget(btn_push_az, 1)
 
         btn_pull_az = QPushButton(" 從 Azure 拉取 ➔ 同步給團隊\n (Pull azure → Push origin)")
-        btn_pull_az.setObjectName("PrimaryBtn")
-        btn_pull_az.setIcon(make_icon("pull", "#ffffff", 18))
-        btn_pull_az.setMinimumHeight(54)
+        btn_pull_az.setIcon(make_icon("pull", t["icon_default"], 18))
+        btn_pull_az.setMinimumHeight(56)
         btn_pull_az.clicked.connect(self._pull_from_azure)
         action_row.addWidget(btn_pull_az, 1)
 
@@ -536,11 +538,11 @@ class AzureSyncDialog(QDialog):
         layout.addLayout(close_row)
 
         root.addWidget(body, 1)
-        enable_windows_dark_titlebar(self)
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        enable_windows_dark_titlebar(self)
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
 
     def _save_azure_url(self) -> None:
         url = self.azure_url_edit.text().strip()
@@ -589,12 +591,16 @@ class MergeWizardDialog(QDialog):
         local_branches: list[str],
         current_branch: str,
         default_target: str = "main",
+        theme: str = "dark",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.theme = theme
+        t = get_tokens(theme)
+
         self.setWindowTitle("一鍵合併分支精靈")
         self.setWindowIcon(make_app_icon())
-        self.resize(520, 350)
+        self.resize(540, 360)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -603,7 +609,7 @@ class MergeWizardDialog(QDialog):
         root.addWidget(
             _make_dialog_header(
                 "merge",
-                "#4ade80",
+                t["success"],
                 "一鍵合併分支精靈",
                 "選擇開發分支與目標主幹（如 main），工具將自動切換、拉取最新進度並合併。",
             )
@@ -611,7 +617,7 @@ class MergeWizardDialog(QDialog):
 
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
 
         form = QFormLayout()
@@ -640,20 +646,22 @@ class MergeWizardDialog(QDialog):
         form.addRow("目標分支（主幹分支）：", self.target_combo)
         layout.addLayout(form)
 
-        self.pull_first_chk = ModernCheckBox("合併前先從團隊共用資料夾 Pull 目標分支的最新進度（推薦）")
+        self.pull_first_chk = ModernCheckBox("合併前先從團隊共用資料夾 Pull 目標分支的最新進度（推薦）", theme=self.theme)
         self.pull_first_chk.setChecked(True)
+        self.pull_first_chk.setMinimumHeight(24)
         layout.addWidget(self.pull_first_chk)
 
-        self.push_after_chk = ModernCheckBox("若無衝突，合併成功後自動 Push 到團隊共用資料夾")
+        self.push_after_chk = ModernCheckBox("若無衝突，合併成功後自動 Push 到團隊共用資料夾", theme=self.theme)
         self.push_after_chk.setChecked(True)
+        self.push_after_chk.setMinimumHeight(24)
         layout.addWidget(self.push_after_chk)
 
         preview_card = QFrame()
         preview_card.setObjectName("Card")
         pv = QVBoxLayout(preview_card)
-        pv.setContentsMargins(10, 8, 10, 8)
+        pv.setContentsMargins(12, 10, 12, 10)
         self.preview_lbl = QLabel("")
-        self.preview_lbl.setStyleSheet("color: #93c5fd; font-size: 12px;")
+        self.preview_lbl.setStyleSheet(f"color: {t['primary_soft_fg']}; font-size: 12px; font-weight: 600;")
         self.preview_lbl.setWordWrap(True)
         pv.addWidget(self.preview_lbl)
         layout.addWidget(preview_card)
@@ -677,11 +685,11 @@ class MergeWizardDialog(QDialog):
         layout.addLayout(btns)
 
         root.addWidget(body, 1)
-        enable_windows_dark_titlebar(self)
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        enable_windows_dark_titlebar(self)
+        enable_windows_titlebar_theme(self, dark=(self.theme == "dark"))
 
     def _update_preview(self) -> None:
         src = self.source_combo.currentText()

@@ -22,6 +22,7 @@ class ConfigStore:
             "last_repo": "",
             "last_shared_dir": "",
             "default_main_branch": "main",
+            "theme": "dark",
         }
         self.load()
 
@@ -72,3 +73,12 @@ class ConfigStore:
 
     def get_last_shared_dir(self) -> str:
         return self.data.get("last_shared_dir", "")
+
+    def get_theme(self) -> str:
+        val = self.data.get("theme", "dark")
+        return val if val in ("dark", "light") else "dark"
+
+    def set_theme(self, theme: str) -> None:
+        if theme in ("dark", "light"):
+            self.data["theme"] = theme
+            self.save()
