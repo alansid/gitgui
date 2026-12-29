@@ -9,6 +9,7 @@ cd /d "%~dp0"
   --onefile ^
   --windowed ^
   --name "TeamGitGUI" ^
+  --icon "assets\app_icon.ico" ^
   --exclude-module PySide6.QtWebEngineCore ^
   --exclude-module PySide6.QtWebEngineWidgets ^
   --exclude-module PySide6.QtWebEngineQuick ^
