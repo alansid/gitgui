@@ -47,6 +47,40 @@ def _result_to_dict(res: GitResult, extra: dict[str, Any] | None = None) -> dict
     return data
 
 
+def _serialize_change(c: FileChange, scope: str) -> dict[str, Any]:
+    label = c.status_label
+    if scope == "staged":
+        st_map = {"A": "新增", "M": "修改", "D": "刪除", "R": "改名", "C": "複製"}
+        label = st_map.get(c.index_status, c.status_label)
+    elif scope == "unstaged" and not c.is_untracked:
+        st_map = {"M": "修改", "D": "刪除", "R": "改名"}
+        label = st_map.get(c.worktree_status, c.status_label)
+
+    return {
+        "path": c.path,
+        "name": Path(c.path).name,
+        "dir": "" if str(Path(c.path).parent) == "." else str(Path(c.path).parent).replace("\\", "/"),
+        "orig_path": c.orig_path,
+        "status_label": label,
+        "status_code": c.status_code,
+        "scope": scope,
+        "is_conflicted": c.is_conflicted,
+        "is_untracked": c.is_untracked,
+        "is_deleted": c.is_deleted,
+    }
+
+
+def _count_diff_delta(diff_text: str) -> tuple[int, int]:
+    adds = 0
+    dels = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            adds += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            dels += 1
+    return adds, dels
+
+
 class TeamGitApi:
     """Python backend API exposed to Modern Web UI via PyWebView JS bridge."""
 
@@ -95,9 +129,7 @@ class TeamGitApi:
             "git_installed": ok,
             "git_version": ver,
             "theme": self.config.get_theme(),
-            "recent_repos": [
-                {"path": r, "name": Path(r).name} for r in self.config.get_recent_repos()
-            ],
+            "recent_repos": [{"path": r, "name": Path(r).name} for r in self.config.get_recent_repos()],
             "current_repo": valid_last,
             "last_shared_dir": self.config.get_last_shared_dir(),
             "logs": self.get_logs(),
@@ -159,13 +191,28 @@ class TeamGitApi:
             "recent_repos": [{"path": r, "name": Path(r).name} for r in self.config.get_recent_repos()],
         }
 
-    def get_repo_snapshot(self, repo_path: str, log_limit: int = 80, log_search: str = "") -> dict[str, Any]:
+    def get_repo_snapshot(
+        self,
+        repo_path: str,
+        log_limit: int = 100,
+        log_scope: str = "all",
+        log_search: str = "",
+        log_author: str = "",
+    ) -> dict[str, Any]:
         if not repo_path or not self.git.is_git_repo(repo_path):
             return {"ok": False, "error": "無效的 Git 專案路徑"}
 
         st = self.git.get_status(repo_path)
         local_b, remote_b = self.git.get_branches(repo_path)
-        commits = self.git.get_log(repo_path, limit=int(log_limit or 80), search=log_search or "")
+        graph_commits = self.git.get_log_graph(
+            repo_path,
+            limit=int(log_limit or 100),
+            scope=log_scope or "all",
+            search=log_search or "",
+            author=log_author or "",
+        )
+        stashes = self.git.get_stashes(repo_path)
+        tags = self.git.get_tags(repo_path)
         user_name, user_email = self.git.get_user_identity(repo_path)
 
         return {
@@ -179,22 +226,13 @@ class TeamGitApi:
                 "ahead": st.ahead,
                 "behind": st.behind,
                 "is_merging": st.is_merging,
+                "is_rebasing": st.is_rebasing,
                 "conflicted_count": len(st.conflicted_files),
                 "remotes": st.remotes,
-                "changes": [
-                    {
-                        "path": c.path,
-                        "name": Path(c.path).name,
-                        "dir": "" if str(Path(c.path).parent) == "." else str(Path(c.path).parent).replace("\\", "/"),
-                        "orig_path": c.orig_path,
-                        "status_label": c.status_label,
-                        "status_code": c.status_code,
-                        "is_conflicted": c.is_conflicted,
-                        "is_untracked": c.is_untracked,
-                        "is_deleted": c.is_deleted,
-                    }
-                    for c in st.changes
-                ],
+                "conflicted": [_serialize_change(c, "conflicted") for c in st.conflicted_files],
+                "staged": [_serialize_change(c, "staged") for c in st.staged_files],
+                "unstaged": [_serialize_change(c, "unstaged") for c in st.unstaged_files],
+                "total_changes": len(st.changes),
             },
             "local_branches": [
                 {
@@ -216,62 +254,77 @@ class TeamGitApi:
             ],
             "commits": [
                 {
-                    "graph": e.graph,
-                    "short_hash": e.short_hash,
-                    "full_hash": e.full_hash,
-                    "refs": e.refs,
-                    "subject": e.subject,
-                    "author": e.author,
-                    "rel_date": e.rel_date,
+                    "full_hash": c.full_hash,
+                    "short_hash": c.short_hash,
+                    "parents": c.parents,
+                    "refs": c.refs,
+                    "subject": c.subject,
+                    "author": c.author,
+                    "short_date": c.short_date,
+                    "rel_date": c.rel_date,
                 }
-                for e in commits
+                for c in graph_commits
+            ],
+            "stashes": [{"ref": s.ref, "message": s.message, "rel_date": s.rel_date} for s in stashes],
+            "tags": [
+                {"name": t.name, "commit_hash": t.commit_hash, "date": t.date, "subject": t.subject}
+                for t in tags
             ],
             "identity": {"name": user_name, "email": user_email},
             "recent_repos": [{"path": r, "name": Path(r).name} for r in self.config.get_recent_repos()],
             "logs": self.get_logs(),
         }
 
-    def get_file_diff(self, repo_path: str, file_path: str, is_untracked: bool = False) -> dict[str, Any]:
+    # --- Diff & Staging (Staged / Unstaged / Amend / Conflicts / .gitignore) ---
+    def get_file_diff(
+        self,
+        repo_path: str,
+        file_path: str,
+        scope: str = "unstaged",
+        is_untracked: bool = False,
+    ) -> dict[str, Any]:
         ch = FileChange(
             path=file_path,
             index_status="?" if is_untracked else "M",
             worktree_status="?" if is_untracked else "M",
         )
-        diff_text = self.git.get_file_diff(repo_path, ch)
-        adds = 0
-        dels = 0
-        for line in diff_text.splitlines():
-            if line.startswith("+") and not line.startswith("+++"):
-                adds += 1
-            elif line.startswith("-") and not line.startswith("---"):
-                dels += 1
+        diff_text = self.git.get_file_diff(repo_path, ch, scope=scope or "all")
+        adds, dels = _count_diff_delta(diff_text)
         return {"ok": True, "diff": diff_text, "adds": adds, "dels": dels}
 
-    def get_commit_details(self, repo_path: str, commit_hash: str) -> dict[str, Any]:
-        return {"ok": True, "details": self.git.get_commit_details(repo_path, commit_hash)}
+    def stage_file(self, repo_path: str, file_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.stage_file(repo_path, file_path), {"logs": self.get_logs()})
 
-    # --- Core Sync & Commit ---
-    def pull(self, repo_path: str) -> dict[str, Any]:
-        res = self.git.pull(repo_path, remote="origin")
-        return _result_to_dict(res, {"logs": self.get_logs()})
+    def unstage_file(self, repo_path: str, file_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.unstage_file(repo_path, file_path), {"logs": self.get_logs()})
 
-    def push(self, repo_path: str) -> dict[str, Any]:
-        res = self.git.push(repo_path, remote="origin")
-        return _result_to_dict(res, {"logs": self.get_logs()})
+    def stage_all(self, repo_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.stage_all(repo_path), {"logs": self.get_logs()})
 
-    def fetch(self, repo_path: str) -> dict[str, Any]:
-        res = self.git.fetch(repo_path, remote="origin")
-        return _result_to_dict(res, {"logs": self.get_logs()})
+    def unstage_all(self, repo_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.unstage_all(repo_path), {"logs": self.get_logs()})
 
-    def commit_files(self, repo_path: str, files: list[str], message: str, push_after: bool = False) -> dict[str, Any]:
-        st = self.git.get_status(repo_path)
-        res = self.git.commit_files(
+    def get_last_commit_message(self, repo_path: str) -> dict[str, Any]:
+        return {"ok": True, "message": self.git.get_last_commit_message(repo_path)}
+
+    def commit_staged(
+        self,
+        repo_path: str,
+        message: str,
+        amend: bool = False,
+        push_after: bool = False,
+        auto_stage_all: bool = False,
+    ) -> dict[str, Any]:
+        if auto_stage_all:
+            r_add = self.git.stage_all(repo_path)
+            if not r_add.ok:
+                return _result_to_dict(r_add, {"logs": self.get_logs()})
+        res = self.git.commit_staged(
             repo_path,
-            files=list(files or []),
             message=message or "",
+            amend=bool(amend),
             push_after=bool(push_after),
             remote="origin",
-            is_merging=st.is_merging,
         )
         return _result_to_dict(res, {"logs": self.get_logs()})
 
@@ -281,22 +334,72 @@ class TeamGitApi:
             index_status="?" if is_untracked else "M",
             worktree_status="?" if is_untracked else "M",
         )
-        res = self.git.discard_file(repo_path, ch)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.discard_file(repo_path, ch), {"logs": self.get_logs()})
+
+    def resolve_conflict(self, repo_path: str, file_path: str, strategy: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.resolve_conflict(repo_path, file_path, strategy), {"logs": self.get_logs()})
+
+    def add_to_gitignore(self, repo_path: str, pattern: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.add_to_gitignore(repo_path, pattern), {"logs": self.get_logs()})
 
     def abort_merge(self, repo_path: str) -> dict[str, Any]:
-        res = self.git.abort_merge(repo_path)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.abort_merge(repo_path), {"logs": self.get_logs()})
 
-    # --- Branches & Checkout ---
+    # --- Commit History & Commit Actions ---
+    def get_commit_details(self, repo_path: str, commit_hash: str) -> dict[str, Any]:
+        details = self.git.get_commit_details(repo_path, commit_hash)
+        files = self.git.get_commit_files(repo_path, commit_hash)
+        return {"ok": True, "details": details, "files": files}
+
+    def get_commit_file_diff(self, repo_path: str, commit_hash: str, file_path: str) -> dict[str, Any]:
+        diff_text = self.git.get_commit_file_diff(repo_path, commit_hash, file_path)
+        adds, dels = _count_diff_delta(diff_text)
+        return {"ok": True, "diff": diff_text, "adds": adds, "dels": dels}
+
+    def cherry_pick(self, repo_path: str, commit_hash: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.cherry_pick(repo_path, commit_hash), {"logs": self.get_logs()})
+
+    def revert_commit(self, repo_path: str, commit_hash: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.revert_commit(repo_path, commit_hash), {"logs": self.get_logs()})
+
+    def reset_to_commit(self, repo_path: str, commit_hash: str, mode: str = "mixed") -> dict[str, Any]:
+        return _result_to_dict(self.git.reset_to_commit(repo_path, commit_hash, mode), {"logs": self.get_logs()})
+
+    def checkout_commit(self, repo_path: str, commit_hash: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.checkout_commit(repo_path, commit_hash), {"logs": self.get_logs()})
+
+    # --- Core Sync ---
+    def pull(self, repo_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.pull(repo_path, remote="origin"), {"logs": self.get_logs()})
+
+    def push(self, repo_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.push(repo_path, remote="origin"), {"logs": self.get_logs()})
+
+    def fetch(self, repo_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.fetch(repo_path, remote="origin"), {"logs": self.get_logs()})
+
+    # --- Branches, Checkout, Rebase, Rename ---
     def checkout_branch(self, repo_path: str, branch_name: str, is_remote: bool = False) -> dict[str, Any]:
-        res = self.git.checkout_branch(repo_path, branch_name, is_remote=bool(is_remote))
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(
+            self.git.checkout_branch(repo_path, branch_name, is_remote=bool(is_remote)),
+            {"logs": self.get_logs()},
+        )
 
-    def create_branch(self, repo_path: str, new_branch: str, base_branch: str = "", checkout: bool = True) -> dict[str, Any]:
+    def create_branch(
+        self,
+        repo_path: str,
+        new_branch: str,
+        base_branch: str = "",
+        checkout: bool = True,
+    ) -> dict[str, Any]:
         clean = (new_branch or "").strip().replace(" ", "-")
-        res = self.git.create_branch(repo_path, clean, base_branch=(base_branch or None), checkout=bool(checkout))
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(
+            self.git.create_branch(repo_path, clean, base_branch=(base_branch or None), checkout=bool(checkout)),
+            {"logs": self.get_logs()},
+        )
+
+    def rename_branch(self, repo_path: str, old_name: str, new_name: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.rename_branch(repo_path, old_name, new_name), {"logs": self.get_logs()})
 
     def delete_branch(self, repo_path: str, branch_name: str, force: bool = False) -> dict[str, Any]:
         res = self.git.delete_branch(repo_path, branch_name, force=bool(force))
@@ -308,9 +411,14 @@ class TeamGitApi:
             },
         )
 
+    def delete_remote_branch(self, repo_path: str, remote_branch_name: str) -> dict[str, Any]:
+        return _result_to_dict(
+            self.git.delete_remote_branch(repo_path, remote_branch_name),
+            {"logs": self.get_logs()},
+        )
+
     def merge_branch(self, repo_path: str, source_branch: str) -> dict[str, Any]:
-        res = self.git.merge_branch(repo_path, source_branch)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.merge_branch(repo_path, source_branch), {"logs": self.get_logs()})
 
     def merge_into_target(
         self,
@@ -320,23 +428,60 @@ class TeamGitApi:
         pull_first: bool = True,
         push_after: bool = True,
     ) -> dict[str, Any]:
-        res = self.git.merge_into_target(
-            repo_path,
-            source_branch=source_branch,
-            target_branch=target_branch,
-            pull_first=bool(pull_first),
-            push_after=bool(push_after),
-            remote="origin",
+        return _result_to_dict(
+            self.git.merge_into_target(
+                repo_path,
+                source_branch=source_branch,
+                target_branch=target_branch,
+                pull_first=bool(pull_first),
+                push_after=bool(push_after),
+                remote="origin",
+            ),
+            {"logs": self.get_logs()},
         )
-        return _result_to_dict(res, {"logs": self.get_logs()})
 
-    def stash_push(self, repo_path: str) -> dict[str, Any]:
-        res = self.git.stash_push(repo_path, "TeamGit 自動暫存")
-        return _result_to_dict(res, {"logs": self.get_logs()})
+    def rebase_branch(self, repo_path: str, onto_branch: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.rebase_branch(repo_path, onto_branch), {"logs": self.get_logs()})
 
-    def stash_pop(self, repo_path: str) -> dict[str, Any]:
-        res = self.git.stash_pop(repo_path)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+    def rebase_abort(self, repo_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.rebase_abort(repo_path), {"logs": self.get_logs()})
+
+    def rebase_continue(self, repo_path: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.rebase_continue(repo_path), {"logs": self.get_logs()})
+
+    # --- Full Stash List ---
+    def stash_push(self, repo_path: str, message: str = "", include_untracked: bool = True) -> dict[str, Any]:
+        return _result_to_dict(
+            self.git.stash_push_ex(repo_path, message=message or "", include_untracked=bool(include_untracked)),
+            {"logs": self.get_logs()},
+        )
+
+    def get_stash_diff(self, repo_path: str, stash_ref: str) -> dict[str, Any]:
+        diff_text = self.git.get_stash_diff(repo_path, stash_ref)
+        adds, dels = _count_diff_delta(diff_text)
+        return {"ok": True, "diff": diff_text, "adds": adds, "dels": dels}
+
+    def stash_apply(self, repo_path: str, stash_ref: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.stash_apply(repo_path, stash_ref), {"logs": self.get_logs()})
+
+    def stash_pop(self, repo_path: str, stash_ref: str = "") -> dict[str, Any]:
+        return _result_to_dict(self.git.stash_pop_ref(repo_path, stash_ref), {"logs": self.get_logs()})
+
+    def stash_drop(self, repo_path: str, stash_ref: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.stash_drop(repo_path, stash_ref), {"logs": self.get_logs()})
+
+    # --- Tags ---
+    def create_tag(self, repo_path: str, tag_name: str, target: str = "HEAD", message: str = "") -> dict[str, Any]:
+        return _result_to_dict(
+            self.git.create_tag(repo_path, tag_name, target=target or "HEAD", message=message or ""),
+            {"logs": self.get_logs()},
+        )
+
+    def delete_tag(self, repo_path: str, tag_name: str) -> dict[str, Any]:
+        return _result_to_dict(self.git.delete_tag(repo_path, tag_name), {"logs": self.get_logs()})
+
+    def push_tags(self, repo_path: str, remote: str = "origin") -> dict[str, Any]:
+        return _result_to_dict(self.git.push_tags(repo_path, remote=remote or "origin"), {"logs": self.get_logs()})
 
     # --- Setup Wizard ---
     def create_bare_shared_repo(
@@ -373,43 +518,42 @@ class TeamGitApi:
         return _result_to_dict(res, {"repo_to_open": local_repo_path if res.ok else "", "logs": self.get_logs()})
 
     def add_safe_directory(self, path_str: str) -> dict[str, Any]:
-        res = self.git.add_safe_directory(path_str)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.add_safe_directory(path_str), {"logs": self.get_logs()})
 
     def add_safe_directory_wildcard(self) -> dict[str, Any]:
-        res = self.git.run(["config", "--global", "--add", "safe.directory", "*"])
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(
+            self.git.run(["config", "--global", "--add", "safe.directory", "*"]),
+            {"logs": self.get_logs()},
+        )
 
     def auto_fix_dubious_ownership(self, error_text: str, fallback_path: str = "") -> dict[str, Any]:
-        res = self.git.auto_fix_dubious_ownership(error_text, fallback_path)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(
+            self.git.auto_fix_dubious_ownership(error_text, fallback_path),
+            {"logs": self.get_logs()},
+        )
 
     def get_user_identity(self, repo_path: str = "") -> dict[str, Any]:
         name, email = self.git.get_user_identity(repo_path or None)
         return {"ok": True, "name": name, "email": email}
 
     def set_user_identity(self, name: str, email: str) -> dict[str, Any]:
-        res = self.git.set_user_identity(name, email, global_scope=True)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.set_user_identity(name, email, global_scope=True), {"logs": self.get_logs()})
 
     # --- Azure Sync ---
     def set_remote_url(self, repo_path: str, remote_name: str, url: str) -> dict[str, Any]:
-        res = self.git.set_remote_url(repo_path, remote_name, url)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.set_remote_url(repo_path, remote_name, url), {"logs": self.get_logs()})
 
     def sync_to_azure(self, repo_path: str, branch: str, azure_url: str = "") -> dict[str, Any]:
         if azure_url.strip():
             self.git.set_remote_url(repo_path, "azure", azure_url.strip())
-        res = self.git.sync_to_azure(repo_path, branch=branch)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.sync_to_azure(repo_path, branch=branch), {"logs": self.get_logs()})
 
     def sync_from_azure(self, repo_path: str, branch: str, azure_url: str = "") -> dict[str, Any]:
         if azure_url.strip():
             self.git.set_remote_url(repo_path, "azure", azure_url.strip())
-        res = self.git.sync_from_azure(repo_path, branch=branch)
-        return _result_to_dict(res, {"logs": self.get_logs()})
+        return _result_to_dict(self.git.sync_from_azure(repo_path, branch=branch), {"logs": self.get_logs()})
 
-    # --- OS File Actions ---
+    # --- OS Developer Quick Tools ---
     def open_file_in_editor(self, repo_path: str, rel_path: str) -> dict[str, Any]:
         full_path = os.path.join(repo_path, rel_path)
         if not os.path.exists(full_path):
@@ -427,10 +571,25 @@ class TeamGitApi:
     def reveal_in_explorer(self, repo_path: str, rel_path: str = "") -> dict[str, Any]:
         try:
             full_path = os.path.normpath(os.path.join(repo_path, rel_path)) if rel_path else os.path.normpath(repo_path)
-            if os.path.exists(full_path):
+            if rel_path and os.path.exists(full_path):
                 subprocess.Popen(["explorer", "/select,", full_path])
             else:
                 subprocess.Popen(["explorer", os.path.normpath(repo_path)])
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_terminal(self, repo_path: str) -> dict[str, Any]:
+        target = os.path.normpath(repo_path) if repo_path and os.path.isdir(repo_path) else str(Path.home())
+        try:
+            wt = shutil.which("wt")
+            if wt:
+                subprocess.Popen([wt, "-d", target])
+            else:
+                subprocess.Popen(
+                    ["powershell", "-NoExit", "-Command", f"Set-Location -LiteralPath '{target}'"],
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                )
             return {"ok": True}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

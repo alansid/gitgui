@@ -1,31 +1,27 @@
-# TeamGit — 三人團隊共用資料夾 Git 桌面工具
+# TeamGit — 三人團隊共用資料夾 Git 桌面工具（Sourcetree 級 Modern Web 版）
 
-專為「內網共用資料夾 Bare Repo + 保留 Azure DevOps 同步能力」設計的輕量 Windows 桌面 Git GUI 工具。
+專為「內網共用資料夾 Bare Repo ＋ 保留 Azure DevOps 同步」打造的輕量 Windows 桌面 Git 工具，單一執行檔僅約 **12.5 MB**（免裝 Python，同事雙擊即用）。
 
-## 主要功能
+## 核心功能一覽
 
-1. **🧭 連線精靈（零指令設定）**
-   - **建立共用 Bare Repo（組長執行一次）**：直接從本機現有專案建立 `--bare` 共用資料庫，並自動把原本的 Azure `origin` 改名保留為 `azure`、新 `origin` 指向共用資料夾。
-   - **下載共用專案（同事 Clone）**：輸入共用資料夾 `.git` 路徑一鍵下載，自動設定 `safe.directory` 排除 Windows `dubious ownership` 權限錯誤。
-   - **現有專案改連共用資料夾**：不重抓，直接切換至共用資料夾並保留 `azure`。
-   - **權限與 Git 使用者設定**：一鍵設定 `safe.directory` 與全域 `user.name` / `user.email`。
-2. **📝 變更與提交**
-   - 勾選要提交的檔案、即時語法上色 Diff 預覽（支援中文檔名與未追蹤新檔預覽）。
-   - 支援「僅提交 (Commit)」與「🚀 一鍵提交並推送 (Commit & Push)」。
-   - 發生合併衝突時自動顯示醒目橫幅，提供開啟衝突檔編輯或「取消合併 (Abort)」。
-3. **🌿 分支與合併**
-   - 建立分支、點兩下切換分支、拉取遠端分支、暫存變更 (Stash / Stash Pop)。
-   - **🔀 一鍵合併回 `main` 精靈**：自動切換至 `main` → 拉取團隊最新進度 → 合併開發分支 → 自動推送。
-4. **📜 提交歷史**
-   - 檢視分支圖、Commit Hash、分支標籤、作者、時間與完整 Diff，並支援關鍵字搜尋。
-5. **☁️ 同步 Azure DevOps**
-   - 專屬按鈕一鍵「團隊最新進度 ➔ 推回 Azure」或「Azure 拉取 ➔ 同步給團隊」。
+1. **Staged / Unstaged 雙區工作台＋並排 Diff 對比**
+   - 清楚區分 **Staged（已暫存）**、**Unstaged（未暫存）** 與 **衝突檔案**，單鍵 `+` / `−`、全部暫存 / 取消暫存。
+   - 支援 **單欄 (Unified) ⇄ 並排 (Split)** Diff 即時切換與左右行號顯示、`+N -M` 統計。
+   - 支援 **Amend 修改上一次提交**、一鍵加入 `.gitignore`，衝突時提供 **採用我方 (Ours) / 採用對方 (Theirs)** 輔助解決。
+2. **彩色 SVG 分支歷史圖＋進階 Commit 操作**
+   - 仿 Sourcetree 彩色多車道 SVG 分支合併曲線圖、分支/遠端/標籤彩色膠囊，並支援分支範圍、作者與關鍵字篩選。
+   - 支援單筆檔案差異檢視，以及 **從任意 Commit 建分支、建標籤、Cherry-pick 挑揀、Revert 還原、Reset (Soft/Mixed/Hard)、複製 Hash**。
+3. **隨手可得的快速 Checkout 與分支管理**
+   - 左上角與頂部工具列皆可一鍵開啟搜尋式 **Checkout 彈出選單**，快速切換本機／遠端分支或開新分支。
+   - 分支管理支援 **一鍵合併回 `main` 精靈、Rebase（含衝突繼續/中止）、重新命名、刪除本機與遠端分支**。
+4. **完整 Stash 暫存清單與版本標籤 (Tags) 管理**
+   - 可命名儲存 Stash（含未追蹤新檔）、即時預覽每筆 Stash Diff、單筆 **套用 (Apply) / Pop / 刪除 (Drop)**。
+   - 建立輕量／附註標籤、推送所有標籤到團隊共用資料夾、Checkout 或刪除標籤。
+5. **連線精靈、Azure DevOps 雙向同步與開發快捷工具**
+   - 內建一鍵建立 Bare Repo、同事 Clone（自動修復 Windows `dubious ownership`）、保留 `azure` 遠端雙向同步。
+   - 頂部快捷開啟終端機（Windows Terminal / PowerShell）與專案資料夾，並支援 **深色 / 淺色雙主題一鍵切換**（同步 Windows 11 原生標題列）。
 
-## 執行方式
-
-- **免安裝直接執行（推薦發給同事）**：雙擊 `dist\TeamGitGUI.exe`（同事電腦只需已安裝 [Git for Windows](https://git-scm.com/download/win)，不需要安裝 Python）。
-- **從原始碼執行**：
-  ```powershell
-  .\.venv\Scripts\python.exe main.py
-  ```
-- **重新打包 `.exe`**：執行 `build_exe.bat`。
+## 執行與打包
+- **直接執行**：雙擊 `dist\TeamGitGUI.exe`（僅需已安裝 [Git for Windows](https://git-scm.com/download/win)）。
+- **從原始碼啟動**：`.\.venv\Scripts\python.exe main.py`
+- **重新打包 `.exe`**：執行 `build_exe.bat`

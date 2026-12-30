@@ -97,12 +97,48 @@ class RepoStatus:
     ahead: int = 0
     behind: int = 0
     is_merging: bool = False
+    is_rebasing: bool = False
     changes: list[FileChange] = field(default_factory=list)
     remotes: dict[str, str] = field(default_factory=dict)
 
     @property
     def conflicted_files(self) -> list[FileChange]:
         return [c for c in self.changes if c.is_conflicted]
+
+    @property
+    def staged_files(self) -> list[FileChange]:
+        return [c for c in self.changes if not c.is_conflicted and c.index_status not in (" ", "?")]
+
+    @property
+    def unstaged_files(self) -> list[FileChange]:
+        return [c for c in self.changes if not c.is_conflicted and (c.is_untracked or c.worktree_status != " ")]
+
+
+@dataclass
+class StashEntry:
+    ref: str
+    message: str
+    rel_date: str
+
+
+@dataclass
+class TagInfo:
+    name: str
+    commit_hash: str
+    date: str
+    subject: str
+
+
+@dataclass
+class GraphCommit:
+    full_hash: str
+    short_hash: str
+    parents: list[str]
+    refs: list[dict[str, str]]
+    subject: str
+    author: str
+    short_date: str
+    rel_date: str
 
 
 @dataclass
@@ -335,6 +371,9 @@ class GitService:
             if not os.path.isabs(git_dir):
                 git_dir = os.path.join(repo_path, git_dir)
             status.is_merging = os.path.exists(os.path.join(git_dir, "MERGE_HEAD"))
+            status.is_rebasing = os.path.exists(os.path.join(git_dir, "rebase-merge")) or os.path.exists(
+                os.path.join(git_dir, "rebase-apply")
+            )
 
         res = self.run(["status", "--porcelain=v1", "-b", "-uall"], cwd=repo_path, quiet=True)
         if not res.ok:
@@ -385,7 +424,7 @@ class GitService:
             )
         return status
 
-    def get_file_diff(self, repo_path: str, change: FileChange) -> str:
+    def get_file_diff(self, repo_path: str, change: FileChange, scope: str = "all") -> str:
         full_path = os.path.join(repo_path, change.path)
         if change.is_untracked:
             if not os.path.isfile(full_path):
@@ -411,12 +450,27 @@ class GitService:
             except Exception as exc:
                 return f"(讀取新檔案失敗: {exc})"
 
-        # Prefer diff against HEAD so both staged & unstaged edits are visible together
+        if scope == "staged":
+            res_cached = self.run(["diff", "--cached", "--", change.path], cwd=repo_path, quiet=True)
+            if res_cached.ok and res_cached.stdout.strip():
+                return res_cached.stdout
+            return f"({change.path} 在已暫存區無文字差異或為二進位檔案)"
+
+        if scope == "unstaged":
+            res_wt = self.run(["diff", "--", change.path], cwd=repo_path, quiet=True)
+            if res_wt.ok and res_wt.stdout.strip():
+                return res_wt.stdout
+            # Fallback if conflicted or newly deleted
+            res_head = self.run(["diff", "HEAD", "--", change.path], cwd=repo_path, quiet=True)
+            if res_head.ok and res_head.stdout.strip():
+                return res_head.stdout
+            return f"({change.path} 在工作區無文字差異或為二進位檔案)"
+
+        # Default: combined diff against HEAD
         res = self.run(["diff", "HEAD", "--", change.path], cwd=repo_path, quiet=True)
         if res.ok and res.stdout.strip():
             return res.stdout
 
-        # Fallback for repos with no commits yet or staged-only diff
         res_cached = self.run(["diff", "--cached", "--", change.path], cwd=repo_path, quiet=True)
         if res_cached.ok and res_cached.stdout.strip():
             return res_cached.stdout
@@ -906,3 +960,314 @@ class GitService:
             "",
             0,
         )
+
+    # ------------------------------------------------------------------
+    # Sourcetree-grade Features: Staging, Amend, Conflicts, .gitignore
+    # ------------------------------------------------------------------
+    def stage_file(self, repo_path: str, file_path: str) -> GitResult:
+        return self.run(["add", "-A", "--", file_path], cwd=repo_path)
+
+    def unstage_file(self, repo_path: str, file_path: str) -> GitResult:
+        res = self.run(["restore", "--staged", "--", file_path], cwd=repo_path)
+        if not res.ok:
+            res = self.run(["reset", "HEAD", "--", file_path], cwd=repo_path)
+            if not res.ok:
+                # Initial commit repo (no HEAD yet)
+                res = self.run(["rm", "--cached", "--", file_path], cwd=repo_path)
+        return res
+
+    def stage_all(self, repo_path: str) -> GitResult:
+        return self.run(["add", "-A"], cwd=repo_path)
+
+    def unstage_all(self, repo_path: str) -> GitResult:
+        res = self.run(["reset"], cwd=repo_path)
+        if not res.ok:
+            res = self.run(["rm", "-r", "--cached", "."], cwd=repo_path)
+        return res
+
+    def get_last_commit_message(self, repo_path: str) -> str:
+        res = self.run(["log", "-1", "--pretty=%B"], cwd=repo_path, quiet=True)
+        return res.stdout.strip() if res.ok else ""
+
+    def commit_staged(
+        self,
+        repo_path: str,
+        message: str,
+        amend: bool = False,
+        push_after: bool = False,
+        remote: str = "origin",
+    ) -> GitResult:
+        msg = message.strip()
+        if not msg:
+            return GitResult(False, "", "", "請輸入 Commit 提交訊息", -1)
+
+        args = ["commit"]
+        if amend:
+            args.append("--amend")
+        args.extend(["-m", msg])
+        commit_res = self.run(args, cwd=repo_path)
+        if not commit_res.ok:
+            return commit_res
+
+        if push_after:
+            push_res = self.push(repo_path, remote=remote)
+            if not push_res.ok:
+                push_res.hint = "✅ 本機 Commit 已成功，但 Push 失敗：\n" + (push_res.hint or push_res.stderr)
+                return push_res
+            return GitResult(
+                ok=True,
+                command=f"{commit_res.command} && {push_res.command}",
+                stdout=commit_res.stdout + "\n" + push_res.stdout,
+                stderr=push_res.stderr,
+                returncode=0,
+            )
+        return commit_res
+
+    def resolve_conflict(self, repo_path: str, file_path: str, strategy: str) -> GitResult:
+        """Resolve a conflicted file by taking 'ours' or 'theirs' and staging it."""
+        if strategy not in ("ours", "theirs"):
+            return GitResult(False, "", "", "無效的衝突解決策略", -1)
+        r1 = self.run(["checkout", f"--{strategy}", "--", file_path], cwd=repo_path)
+        if not r1.ok:
+            return r1
+        return self.run(["add", "--", file_path], cwd=repo_path)
+
+    def add_to_gitignore(self, repo_path: str, pattern: str) -> GitResult:
+        pat = pattern.strip().replace("\\", "/")
+        if not pat:
+            return GitResult(False, "", "", "忽略規則不可為空", -1)
+        gi_path = Path(repo_path) / ".gitignore"
+        try:
+            existing_lines: list[str] = []
+            if gi_path.exists():
+                existing_lines = gi_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if pat in {ln.strip() for ln in existing_lines}:
+                return GitResult(True, f".gitignore += {pat}", f"規則「{pat}」已存在於 .gitignore", "", 0)
+            with gi_path.open("a", encoding="utf-8") as f:
+                if existing_lines and existing_lines[-1] != "":
+                    f.write("\n")
+                f.write(pat + "\n")
+            self._emit_log(f"已將「{pat}」加入 .gitignore")
+            return GitResult(True, f".gitignore += {pat}", f"已將「{pat}」加入 .gitignore", "", 0)
+        except Exception as exc:
+            return GitResult(False, ".gitignore", "", str(exc), -1)
+
+    # ------------------------------------------------------------------
+    # Structured Commit Graph & Commit Actions (Cherry-pick, Revert, Reset)
+    # ------------------------------------------------------------------
+    def _parse_refs(self, raw_refs: str) -> list[dict[str, str]]:
+        parsed: list[dict[str, str]] = []
+        if not raw_refs.strip():
+            return parsed
+        for token in [t.strip() for t in raw_refs.split(",") if t.strip()]:
+            if token.startswith("HEAD -> "):
+                parsed.append({"kind": "head", "name": token.replace("HEAD -> ", "", 1).strip()})
+            elif token == "HEAD":
+                parsed.append({"kind": "head", "name": "HEAD"})
+            elif token.startswith("tag: "):
+                parsed.append({"kind": "tag", "name": token.replace("tag: ", "", 1).strip()})
+            elif "/" in token and not token.startswith("feat/") and not token.startswith("fix/"):
+                # Remote ref like origin/main or azure/main
+                parsed.append({"kind": "remote", "name": token})
+            else:
+                parsed.append({"kind": "local", "name": token})
+        return parsed
+
+    def get_log_graph(
+        self,
+        repo_path: str,
+        limit: int = 100,
+        scope: str = "all",
+        search: str = "",
+        author: str = "",
+        file_path: str = "",
+    ) -> list[GraphCommit]:
+        sep = "\x1f"
+        args = [
+            "log",
+            "--topo-order",
+            f"-n{limit}",
+            "--date=short",
+            f"--pretty=format:%H{sep}%h{sep}%P{sep}%D{sep}%s{sep}%an{sep}%ad{sep}%cr",
+        ]
+        if scope == "all":
+            args.insert(1, "--all")
+        if search.strip():
+            args.extend([f"--grep={search.strip()}", "-i"])
+        if author.strip():
+            args.extend([f"--author={author.strip()}", "-i"])
+        if file_path.strip():
+            args.extend(["--", file_path.strip()])
+
+        res = self.run(args, cwd=repo_path, quiet=True)
+        commits: list[GraphCommit] = []
+        if not res.ok:
+            return commits
+
+        # Collect actual remote names to distinguish remote refs from local slash branches like feat/foo
+        remote_names = set(self.get_remotes(repo_path).keys())
+
+        for line in res.stdout.splitlines():
+            parts = line.split(sep)
+            if len(parts) < 8:
+                continue
+            full_h, short_h, parents_raw, refs_raw, subject, auth, short_date, rel_date = parts[:8]
+            parsed_refs: list[dict[str, str]] = []
+            for token in [t.strip() for t in refs_raw.split(",") if t.strip()]:
+                if token.startswith("HEAD -> "):
+                    parsed_refs.append({"kind": "head", "name": token.replace("HEAD -> ", "", 1).strip()})
+                elif token == "HEAD":
+                    parsed_refs.append({"kind": "head", "name": "HEAD"})
+                elif token.startswith("tag: "):
+                    parsed_refs.append({"kind": "tag", "name": token.replace("tag: ", "", 1).strip()})
+                elif "/" in token and token.split("/", 1)[0] in remote_names:
+                    if not token.endswith("/HEAD"):
+                        parsed_refs.append({"kind": "remote", "name": token})
+                else:
+                    parsed_refs.append({"kind": "local", "name": token})
+
+            commits.append(
+                GraphCommit(
+                    full_hash=full_h,
+                    short_hash=short_h,
+                    parents=[p for p in parents_raw.split() if p],
+                    refs=parsed_refs,
+                    subject=subject,
+                    author=auth,
+                    short_date=short_date,
+                    rel_date=rel_date,
+                )
+            )
+        return commits
+
+    def get_commit_files(self, repo_path: str, commit_hash: str) -> list[dict[str, str]]:
+        res = self.run(
+            ["show", "--name-status", "--format=", commit_hash],
+            cwd=repo_path,
+            quiet=True,
+        )
+        files: list[dict[str, str]] = []
+        if not res.ok:
+            return files
+        label_map = {"A": "新增", "M": "修改", "D": "刪除", "R": "改名", "C": "複製"}
+        for line in res.stdout.splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            code = parts[0][0]
+            path = parts[-1].strip('"')
+            files.append({"status": label_map.get(code, code), "code": code, "path": path})
+        return files
+
+    def get_commit_file_diff(self, repo_path: str, commit_hash: str, file_path: str) -> str:
+        res = self.run(["show", "--patch", "--format=", commit_hash, "--", file_path], cwd=repo_path, quiet=True)
+        return res.stdout if res.ok else (res.stderr or "無法讀取差異")
+
+    def cherry_pick(self, repo_path: str, commit_hash: str) -> GitResult:
+        return self.run(["cherry-pick", commit_hash], cwd=repo_path)
+
+    def revert_commit(self, repo_path: str, commit_hash: str) -> GitResult:
+        return self.run(["revert", "--no-edit", commit_hash], cwd=repo_path)
+
+    def reset_to_commit(self, repo_path: str, commit_hash: str, mode: str = "mixed") -> GitResult:
+        if mode not in ("soft", "mixed", "hard"):
+            return GitResult(False, "", "", "無效的 Reset 模式", -1)
+        return self.run(["reset", f"--{mode}", commit_hash], cwd=repo_path)
+
+    def checkout_commit(self, repo_path: str, commit_hash: str) -> GitResult:
+        return self.run(["checkout", commit_hash], cwd=repo_path)
+
+    # ------------------------------------------------------------------
+    # Full Stash Management
+    # ------------------------------------------------------------------
+    def get_stashes(self, repo_path: str) -> list[StashEntry]:
+        sep = "\x1f"
+        res = self.run(["stash", "list", f"--pretty=format:%gd{sep}%gs{sep}%cr"], cwd=repo_path, quiet=True)
+        entries: list[StashEntry] = []
+        if not res.ok:
+            return entries
+        for line in res.stdout.splitlines():
+            parts = line.split(sep)
+            if len(parts) < 3:
+                continue
+            entries.append(StashEntry(ref=parts[0], message=parts[1], rel_date=parts[2]))
+        return entries
+
+    def stash_push_ex(self, repo_path: str, message: str = "", include_untracked: bool = True) -> GitResult:
+        args = ["stash", "push"]
+        if include_untracked:
+            args.append("-u")
+        if message.strip():
+            args.extend(["-m", message.strip()])
+        return self.run(args, cwd=repo_path)
+
+    def get_stash_diff(self, repo_path: str, stash_ref: str) -> str:
+        res = self.run(["stash", "show", "-p", "--include-untracked", stash_ref], cwd=repo_path, quiet=True)
+        if not res.ok or not res.stdout.strip():
+            res = self.run(["stash", "show", "-p", stash_ref], cwd=repo_path, quiet=True)
+        return res.stdout if res.ok else (res.stderr or "無法讀取此暫存差異")
+
+    def stash_apply(self, repo_path: str, stash_ref: str) -> GitResult:
+        return self.run(["stash", "apply", stash_ref], cwd=repo_path)
+
+    def stash_pop_ref(self, repo_path: str, stash_ref: str = "") -> GitResult:
+        args = ["stash", "pop"]
+        if stash_ref:
+            args.append(stash_ref)
+        return self.run(args, cwd=repo_path)
+
+    def stash_drop(self, repo_path: str, stash_ref: str) -> GitResult:
+        return self.run(["stash", "drop", stash_ref], cwd=repo_path)
+
+    # ------------------------------------------------------------------
+    # Tags & Advanced Branch Operations
+    # ------------------------------------------------------------------
+    def get_tags(self, repo_path: str) -> list[TagInfo]:
+        fmt = "%(refname:short)%09%(objectname:short)%09%(creatordate:short)%09%(contents:subject)"
+        res = self.run(["for-each-ref", "--sort=-creatordate", f"--format={fmt}", "refs/tags"], cwd=repo_path, quiet=True)
+        tags: list[TagInfo] = []
+        if not res.ok:
+            return tags
+        for line in res.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 4:
+                continue
+            tags.append(TagInfo(name=parts[0], commit_hash=parts[1], date=parts[2], subject=parts[3]))
+        return tags
+
+    def create_tag(self, repo_path: str, tag_name: str, target: str = "HEAD", message: str = "") -> GitResult:
+        name = tag_name.strip().replace(" ", "-")
+        if not name:
+            return GitResult(False, "", "", "請輸入標籤名稱（例如 v1.0.0）", -1)
+        if message.strip():
+            return self.run(["tag", "-a", name, target or "HEAD", "-m", message.strip()], cwd=repo_path)
+        return self.run(["tag", name, target or "HEAD"], cwd=repo_path)
+
+    def delete_tag(self, repo_path: str, tag_name: str) -> GitResult:
+        return self.run(["tag", "-d", tag_name], cwd=repo_path)
+
+    def push_tags(self, repo_path: str, remote: str = "origin") -> GitResult:
+        return self.run(["push", remote, "--tags"], cwd=repo_path)
+
+    def rename_branch(self, repo_path: str, old_name: str, new_name: str) -> GitResult:
+        clean = new_name.strip().replace(" ", "-")
+        if not clean:
+            return GitResult(False, "", "", "請輸入新的分支名稱", -1)
+        return self.run(["branch", "-m", old_name, clean], cwd=repo_path)
+
+    def rebase_branch(self, repo_path: str, onto_branch: str) -> GitResult:
+        return self.run(["rebase", onto_branch], cwd=repo_path)
+
+    def rebase_abort(self, repo_path: str) -> GitResult:
+        return self.run(["rebase", "--abort"], cwd=repo_path)
+
+    def rebase_continue(self, repo_path: str) -> GitResult:
+        return self.run(["rebase", "--continue"], cwd=repo_path)
+
+    def delete_remote_branch(self, repo_path: str, remote_branch_name: str) -> GitResult:
+        if "/" not in remote_branch_name:
+            return GitResult(False, "", "", f"無效的遠端分支格式：{remote_branch_name}", -1)
+        remote_name, branch_name = remote_branch_name.split("/", 1)
+        return self.run(["push", remote_name, "--delete", branch_name], cwd=repo_path)
