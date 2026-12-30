@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -7,6 +8,7 @@ import time
 from pathlib import Path
 
 import webview
+from webview.dom import DOMEventHandler
 
 from api_bridge import TeamGitApi
 
@@ -38,7 +40,6 @@ def main() -> int:
     api.attach_window(window)
 
     def _on_shown() -> None:
-        # Sync Windows 10/11 native dark/light titlebar once HWND is ready
         def _apply() -> None:
             for delay in (0.05, 0.25, 0.6):
                 time.sleep(delay)
@@ -46,7 +47,32 @@ def main() -> int:
 
         threading.Thread(target=_apply, daemon=True).start()
 
+    def _on_loaded() -> None:
+        """Bind native OS folder/file drag-and-drop via PyWebView DOMEventHandler."""
+        def _on_drop(e: dict) -> None:
+            files = (e.get("dataTransfer") or {}).get("files") or []
+            for f in files:
+                full_path = f.get("pywebviewFullPath") or ""
+                if not full_path:
+                    continue
+                target = full_path if os.path.isdir(full_path) else os.path.dirname(full_path)
+                if target:
+                    payload = json.dumps(target, ensure_ascii=False)
+                    window.evaluate_js(
+                        f"window.__teamgitHandleDroppedFolder && window.__teamgitHandleDroppedFolder({payload})"
+                    )
+                    break
+
+        try:
+            doc = window.dom.document
+            doc.events.dragenter += DOMEventHandler(lambda e: None, True, False)
+            doc.events.dragover += DOMEventHandler(lambda e: None, True, False)
+            doc.events.drop += DOMEventHandler(_on_drop, True, False)
+        except Exception:
+            pass
+
     window.events.shown += _on_shown
+    window.events.loaded += _on_loaded
 
     start_kwargs: dict = {"gui": "edgechromium"}
     if icon_path.exists():

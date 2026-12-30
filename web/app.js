@@ -806,7 +806,35 @@
       actions.appendChild(bStage);
     }
 
-    row.append(badge, meta, actions);
+    if (scope === "staged" || scope === "unstaged") {
+      row.setAttribute("draggable", "true");
+      const grip = document.createElement("span");
+      grip.className = "drag-grip";
+      grip.setAttribute("aria-hidden", "true");
+      grip.textContent = "⋮⋮";
+      grip.title = scope === "staged" ? "拖曳到 Unstaged 區以取消暫存" : "拖曳到 Staged 區以暫存";
+      row.append(grip, badge, meta, actions);
+
+      row.addEventListener("dragstart", (e) => {
+        if (e.target.closest("button")) {
+          e.preventDefault();
+          return;
+        }
+        row.classList.add("is-dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData(
+          "application/x-teamgit-file",
+          JSON.stringify({ path: ch.path, name: ch.name, scope })
+        );
+      });
+      row.addEventListener("dragend", () => {
+        row.classList.remove("is-dragging");
+        for (const z of $$(".zone-card.drop-active")) z.classList.remove("drop-active");
+      });
+    } else {
+      row.append(badge, meta, actions);
+    }
+
     row.addEventListener("click", () => {
       state.selectedFile = ch;
       highlightSelectedFileRow();
@@ -1085,11 +1113,52 @@
 
     for (const b of localBranches) {
       const tr = document.createElement("tr");
+      tr.className = "branch-row-draggable";
+      tr.setAttribute("draggable", "true");
+      tr.dataset.branchName = b.name;
+
+      tr.addEventListener("dragstart", (e) => {
+        if (e.target.closest("button")) {
+          e.preventDefault();
+          return;
+        }
+        tr.classList.add("is-dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("application/x-teamgit-branch", JSON.stringify({ name: b.name }));
+      });
+      tr.addEventListener("dragend", () => {
+        tr.classList.remove("is-dragging");
+        for (const row of $$(".branch-drop-target")) row.classList.remove("branch-drop-target");
+      });
+      tr.addEventListener("dragover", (e) => {
+        if (!e.dataTransfer.types.includes("application/x-teamgit-branch")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        tr.classList.add("branch-drop-target");
+      });
+      tr.addEventListener("dragleave", () => tr.classList.remove("branch-drop-target"));
+      tr.addEventListener("drop", (e) => {
+        tr.classList.remove("branch-drop-target");
+        const raw = e.dataTransfer.getData("application/x-teamgit-branch");
+        if (!raw) return;
+        e.preventDefault();
+        try {
+          const payload = JSON.parse(raw);
+          if (payload.name && payload.name !== b.name) {
+            openMergeDialog(payload.name, b.name);
+          }
+        } catch {}
+      });
 
       const tdName = document.createElement("td");
       tdName.style.fontWeight = b.is_current ? "700" : "500";
       if (b.is_current) tdName.style.color = "var(--primary)";
-      tdName.textContent = b.name;
+      const grip = document.createElement("span");
+      grip.className = "branch-grip";
+      grip.setAttribute("aria-hidden", "true");
+      grip.textContent = "⋮⋮";
+      grip.title = "拖曳此分支到另一個分支列即可開啟合併精靈";
+      tdName.append(grip, document.createTextNode(b.name));
 
       const tdStatus = document.createElement("td");
       if (b.is_current) {
@@ -1571,7 +1640,7 @@
     $("#azure-dialog").showModal();
   }
 
-  function openMergeDialog() {
+  function openMergeDialog(preselectSrc = "", preselectDst = "") {
     if (!state.snapshot) return;
     const names = (state.snapshot.local_branches || []).map((b) => b.name);
     if (names.length < 2) {
@@ -1587,9 +1656,21 @@
       srcSel.add(new Option(n, n));
       dstSel.add(new Option(n, n));
     }
-    const defaultDst = names.includes("main") ? "main" : names.includes("master") ? "master" : cur;
+    const defaultDst =
+      preselectDst && names.includes(preselectDst)
+        ? preselectDst
+        : names.includes("main")
+          ? "main"
+          : names.includes("master")
+            ? "master"
+            : cur;
     dstSel.value = defaultDst;
-    srcSel.value = cur !== defaultDst ? cur : names.find((n) => n !== defaultDst) || names[0];
+    srcSel.value =
+      preselectSrc && names.includes(preselectSrc) && preselectSrc !== defaultDst
+        ? preselectSrc
+        : cur !== defaultDst
+          ? cur
+          : names.find((n) => n !== defaultDst) || names[0];
     updateMergePreview();
     $("#merge-dialog").showModal();
   }
@@ -1656,6 +1737,7 @@
     $("#btn-toggle-console").addEventListener("click", () => {
       const drawer = $("#console-drawer");
       drawer.hidden = !drawer.hidden;
+      $("#resizer-console-h").hidden = drawer.hidden;
       $("#console-toggle-label").textContent = drawer.hidden ? "顯示指令紀錄" : "隱藏指令紀錄";
     });
     $("#btn-clear-logs").addEventListener("click", async () => {
@@ -1842,7 +1924,7 @@
     });
 
     // Branches view actions
-    $("#btn-merge-wizard").addEventListener("click", openMergeDialog);
+    $("#btn-merge-wizard").addEventListener("click", () => openMergeDialog());
     $("#btn-new-branch").addEventListener("click", () => openNewBranchDialog());
     $("#btn-fetch").addEventListener("click", () =>
       runAction("抓取遠端分支 (Fetch)", () => api().fetch(state.currentRepo), {
@@ -2066,10 +2148,269 @@
   }
 
   // ------------------------------------------------------------------------
+  // Resizable Split Panes (Pointer Capture + Keyboard + localStorage)
+  // ------------------------------------------------------------------------
+  const LAYOUT_KEY = "teamgit-layout-v22";
+  const DEFAULT_LAYOUT = {
+    sidebarW: 260,
+    changesLeftW: 410,
+    stagedRatio: 48,
+    historyTopRatio: 56,
+    inspectorFilesW: 260,
+    branchesTopRatio: 58,
+    stashesLeftW: 400,
+    consoleH: 165,
+  };
+
+  let layoutPrefs = { ...DEFAULT_LAYOUT };
+
+  function loadLayoutPrefs() {
+    try {
+      const raw = localStorage.getItem(LAYOUT_KEY);
+      if (raw) Object.assign(layoutPrefs, JSON.parse(raw));
+    } catch {}
+    applyLayoutPrefs();
+  }
+
+  function saveLayoutPrefs() {
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(layoutPrefs));
+    } catch {}
+  }
+
+  function applyLayoutPrefs() {
+    const r = document.documentElement.style;
+    r.setProperty("--sidebar-w", `${layoutPrefs.sidebarW}px`);
+    r.setProperty("--changes-left-w", `${layoutPrefs.changesLeftW}px`);
+    r.setProperty("--staged-flex", String(layoutPrefs.stagedRatio));
+    r.setProperty("--unstaged-flex", String(100 - layoutPrefs.stagedRatio));
+    r.setProperty("--history-top-fr", String(layoutPrefs.historyTopRatio));
+    r.setProperty("--history-bot-fr", String(100 - layoutPrefs.historyTopRatio));
+    r.setProperty("--inspector-files-w", `${layoutPrefs.inspectorFilesW}px`);
+    r.setProperty("--branches-top-fr", String(layoutPrefs.branchesTopRatio));
+    r.setProperty("--branches-bot-fr", String(100 - layoutPrefs.branchesTopRatio));
+    r.setProperty("--stashes-left-w", `${layoutPrefs.stashesLeftW}px`);
+    r.setProperty("--console-h", `${layoutPrefs.consoleH}px`);
+  }
+
+  function bindResizer(id, { axis, getValue, setValue, min, max, defaultValue, step = 20, invert = false, isRatio = false, containerSel = "" }) {
+    const handle = $(id);
+    if (!handle) return;
+
+    const clamp = (v) => Math.max(min, Math.min(max, v));
+    let startPos = 0;
+    let startVal = 0;
+    let containerSize = 1;
+
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      startPos = axis === "x" ? e.clientX : e.clientY;
+      startVal = getValue();
+      if (isRatio && containerSel) {
+        const rect = $(containerSel).getBoundingClientRect();
+        containerSize = Math.max(100, axis === "x" ? rect.width : rect.height);
+      }
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+    });
+
+    handle.addEventListener("pointermove", (e) => {
+      if (!handle.hasPointerCapture(e.pointerId)) return;
+      const curPos = axis === "x" ? e.clientX : e.clientY;
+      const rawDelta = (curPos - startPos) * (invert ? -1 : 1);
+      const next = isRatio ? startVal + (rawDelta / containerSize) * 100 : startVal + rawDelta;
+      setValue(Math.round(clamp(next)));
+      applyLayoutPrefs();
+    });
+
+    handle.addEventListener("lostpointercapture", () => {
+      handle.classList.remove("dragging");
+      document.body.classList.remove("is-resizing");
+      saveLayoutPrefs();
+    });
+
+    handle.addEventListener("dblclick", () => {
+      setValue(defaultValue);
+      applyLayoutPrefs();
+      saveLayoutPrefs();
+    });
+
+    handle.addEventListener("keydown", (e) => {
+      const decKey = axis === "x" ? "ArrowLeft" : "ArrowUp";
+      const incKey = axis === "x" ? "ArrowRight" : "ArrowDown";
+      if (e.key !== decKey && e.key !== incKey) return;
+      e.preventDefault();
+      const dir = (e.key === incKey ? 1 : -1) * (invert ? -1 : 1);
+      const delta = isRatio ? dir * 4 : dir * step;
+      setValue(Math.round(clamp(getValue() + delta)));
+      applyLayoutPrefs();
+      saveLayoutPrefs();
+    });
+  }
+
+  function setupAllResizers() {
+    loadLayoutPrefs();
+    bindResizer("#resizer-sidebar", {
+      axis: "x",
+      getValue: () => layoutPrefs.sidebarW,
+      setValue: (v) => { layoutPrefs.sidebarW = v; },
+      min: 210,
+      max: 390,
+      defaultValue: DEFAULT_LAYOUT.sidebarW,
+    });
+    bindResizer("#resizer-changes-v", {
+      axis: "x",
+      getValue: () => layoutPrefs.changesLeftW,
+      setValue: (v) => { layoutPrefs.changesLeftW = v; },
+      min: 280,
+      max: 680,
+      defaultValue: DEFAULT_LAYOUT.changesLeftW,
+    });
+    bindResizer("#resizer-zones-h", {
+      axis: "y",
+      isRatio: true,
+      containerSel: ".changes-zones",
+      getValue: () => layoutPrefs.stagedRatio,
+      setValue: (v) => { layoutPrefs.stagedRatio = v; },
+      min: 20,
+      max: 80,
+      defaultValue: DEFAULT_LAYOUT.stagedRatio,
+    });
+    bindResizer("#resizer-history-h", {
+      axis: "y",
+      isRatio: true,
+      containerSel: "#history-grid",
+      getValue: () => layoutPrefs.historyTopRatio,
+      setValue: (v) => { layoutPrefs.historyTopRatio = v; },
+      min: 25,
+      max: 80,
+      defaultValue: DEFAULT_LAYOUT.historyTopRatio,
+    });
+    bindResizer("#resizer-inspector-v", {
+      axis: "x",
+      getValue: () => layoutPrefs.inspectorFilesW,
+      setValue: (v) => { layoutPrefs.inspectorFilesW = v; },
+      min: 160,
+      max: 480,
+      defaultValue: DEFAULT_LAYOUT.inspectorFilesW,
+    });
+    bindResizer("#resizer-branches-h", {
+      axis: "y",
+      isRatio: true,
+      containerSel: "#branches-grid",
+      getValue: () => layoutPrefs.branchesTopRatio,
+      setValue: (v) => { layoutPrefs.branchesTopRatio = v; },
+      min: 25,
+      max: 82,
+      defaultValue: DEFAULT_LAYOUT.branchesTopRatio,
+    });
+    bindResizer("#resizer-stashes-v", {
+      axis: "x",
+      getValue: () => layoutPrefs.stashesLeftW,
+      setValue: (v) => { layoutPrefs.stashesLeftW = v; },
+      min: 260,
+      max: 640,
+      defaultValue: DEFAULT_LAYOUT.stashesLeftW,
+    });
+    bindResizer("#resizer-console-h", {
+      axis: "y",
+      invert: true,
+      getValue: () => layoutPrefs.consoleH,
+      setValue: (v) => { layoutPrefs.consoleH = v; },
+      min: 90,
+      max: 420,
+      defaultValue: DEFAULT_LAYOUT.consoleH,
+    });
+  }
+
+  // ------------------------------------------------------------------------
+  // Staged <-> Unstaged File Drop Zones & External OS Folder Drop
+  // ------------------------------------------------------------------------
+  function setupFileDropZones() {
+    for (const card of [$("#staged-card"), $("#unstaged-card")]) {
+      if (!card) continue;
+      const targetZone = card.dataset.dropZone;
+      card.addEventListener("dragover", (e) => {
+        if (!e.dataTransfer.types.includes("application/x-teamgit-file")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        card.classList.add("drop-active");
+      });
+      card.addEventListener("dragleave", (e) => {
+        if (!card.contains(e.relatedTarget)) card.classList.remove("drop-active");
+      });
+      card.addEventListener("drop", async (e) => {
+        card.classList.remove("drop-active");
+        const raw = e.dataTransfer.getData("application/x-teamgit-file");
+        if (!raw) return;
+        e.preventDefault();
+        try {
+          const file = JSON.parse(raw);
+          if (file.scope === targetZone) return;
+          if (targetZone === "staged") {
+            await runAction(`拖曳暫存 ${file.name}`, () => api().stage_file(state.currentRepo, file.path));
+          } else if (targetZone === "unstaged") {
+            await runAction(`拖曳取消暫存 ${file.name}`, () => api().unstage_file(state.currentRepo, file.path));
+          }
+        } catch {}
+      });
+    }
+  }
+
+  function setupExternalFolderDrop() {
+    const overlay = $("#external-drop-overlay");
+    let dragDepth = 0;
+
+    const isExternalFilesDrag = (e) => {
+      const types = Array.from(e.dataTransfer?.types || []);
+      return (
+        types.includes("Files") &&
+        !types.includes("application/x-teamgit-file") &&
+        !types.includes("application/x-teamgit-branch")
+      );
+    };
+
+    window.addEventListener("dragenter", (e) => {
+      if (!isExternalFilesDrag(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      overlay.hidden = false;
+    });
+    window.addEventListener("dragover", (e) => {
+      if (!isExternalFilesDrag(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    });
+    window.addEventListener("dragleave", (e) => {
+      if (!isExternalFilesDrag(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) overlay.hidden = true;
+    });
+    window.addEventListener("drop", (e) => {
+      dragDepth = 0;
+      overlay.hidden = true;
+      if (isExternalFilesDrag(e)) e.preventDefault();
+    });
+
+    // Invoked from main.py PyWebView DOMEventHandler with resolved full Windows path
+    window.__teamgitHandleDroppedFolder = async (folderPath) => {
+      dragDepth = 0;
+      overlay.hidden = true;
+      if (!folderPath) return;
+      showToast(`正在開啟拖曳的專案：${folderPath}`, "info");
+      await openRepoPath(folderPath);
+    };
+  }
+
+  // ------------------------------------------------------------------------
   // Bootstrap
   // ------------------------------------------------------------------------
   async function init() {
     setupDialogFallbacks();
+    setupAllResizers();
+    setupFileDropZones();
+    setupExternalFolderDrop();
     bindEvents();
 
     if (!api()) {

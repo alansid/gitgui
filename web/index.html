@@ -143,6 +143,17 @@
       </div>
     </aside>
 
+    <!-- Sidebar Resizer -->
+    <div
+      id="resizer-sidebar"
+      class="resizer resizer-v"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      aria-label="調整側邊欄寬度（可用左右方向鍵或拖曳，點兩下還原）"
+      title="拖曳調整側邊欄寬度（點兩下還原預設）"
+    ></div>
+
     <!-- Main Right Column -->
     <div class="main-column">
       <!-- Top Action Header -->
@@ -215,7 +226,8 @@
             <h2 class="hero-title">歡迎使用 TeamGit</h2>
             <p class="hero-desc">
               專為三人團隊打造的 Sourcetree 級現代 Git 桌面工具。<br>
-              支援 Staged/Unstaged 分區、並排 Diff、彩色分支圖、Stash 管理與 Azure DevOps 同步。
+              支援 Staged/Unstaged 拖曳暫存、並排 Diff、彩色分支圖、Stash 管理與 Azure DevOps 同步。<br>
+              <strong>提示：也可以直接把電腦裡的專案資料夾拖曳到視窗中開啟！</strong>
             </p>
             <div class="hero-actions">
               <button type="button" id="btn-welcome-open" class="btn btn-outline btn-lg">
@@ -244,7 +256,7 @@
               </div>
 
               <!-- Staged Files Section -->
-              <div class="card zone-card">
+              <div id="staged-card" class="card zone-card" data-drop-zone="staged">
                 <div class="card-header zone-header">
                   <span id="staged-count-title" class="card-title">已暫存準備提交 — Staged (0)</span>
                   <button type="button" id="btn-unstage-all" class="btn btn-ghost btn-xs">全部取消暫存</button>
@@ -252,8 +264,18 @@
                 <div id="staged-list" class="zone-list scroller" role="listbox" aria-label="已暫存檔案"></div>
               </div>
 
+              <div
+                id="resizer-zones-h"
+                class="resizer resizer-h"
+                role="separator"
+                tabindex="0"
+                aria-orientation="horizontal"
+                aria-label="調整 Staged 與 Unstaged 高度比例（可用上下方向鍵或拖曳，點兩下還原）"
+                title="拖曳調整 Staged / Unstaged 高度（點兩下還原預設）"
+              ></div>
+
               <!-- Unstaged Files Section -->
-              <div class="card zone-card">
+              <div id="unstaged-card" class="card zone-card" data-drop-zone="unstaged">
                 <div class="card-header zone-header">
                   <span id="unstaged-count-title" class="card-title">未暫存修改 — Unstaged (0)</span>
                   <button type="button" id="btn-stage-all" class="btn btn-ghost btn-xs">全部暫存 (Stage All)</button>
@@ -289,6 +311,17 @@
               </div>
             </div>
           </div>
+
+          <!-- Changes Vertical Resizer -->
+          <div
+            id="resizer-changes-v"
+            class="resizer resizer-v"
+            role="separator"
+            tabindex="0"
+            aria-orientation="vertical"
+            aria-label="調整檔案區與 Diff 寬度（可用左右方向鍵或拖曳，點兩下還原）"
+            title="拖曳調整檔案清單與 Diff 寬度（點兩下還原預設）"
+          ></div>
 
           <!-- Right Diff Viewer with Unified / Split Mode Toggle -->
           <div class="card diff-card">
@@ -334,7 +367,7 @@
             </div>
           </div>
 
-          <div class="history-grid">
+          <div class="history-grid" id="history-grid">
             <div class="card table-card">
               <div class="table-wrap scroller">
                 <table class="data-table graph-table">
@@ -352,6 +385,16 @@
               </div>
             </div>
 
+            <div
+              id="resizer-history-h"
+              class="resizer resizer-h"
+              role="separator"
+              tabindex="0"
+              aria-orientation="horizontal"
+              aria-label="調整分支圖與 Commit 詳情高度（點兩下還原）"
+              title="拖曳調整分支圖與 Commit 詳情高度（點兩下還原預設）"
+            ></div>
+
             <!-- Selected Commit Inspector with Sourcetree Action Bar + Changed Files + Diff -->
             <div class="card commit-inspector">
               <div class="card-header inspector-header">
@@ -368,8 +411,17 @@
                   <button type="button" id="btn-commit-copy" class="btn btn-ghost btn-xs" disabled>複製 Hash</button>
                 </div>
               </div>
-              <div class="inspector-split">
+              <div class="inspector-split" id="inspector-split">
                 <div class="inspector-files scroller" id="commit-files-list"></div>
+                <div
+                  id="resizer-inspector-v"
+                  class="resizer resizer-v"
+                  role="separator"
+                  tabindex="0"
+                  aria-orientation="vertical"
+                  aria-label="調整變更檔案清單與 Diff 寬度（點兩下還原）"
+                  title="拖曳調整檔案清單與 Diff 寬度（點兩下還原預設）"
+                ></div>
                 <div id="commit-detail-viewer" class="diff-viewer scroller"></div>
               </div>
             </div>
@@ -395,12 +447,12 @@
             </div>
           </div>
 
-          <div class="branches-grid">
+          <div class="branches-grid" id="branches-grid">
             <div class="card table-card">
               <div class="card-header">
                 <div class="title-with-hint">
                   <span class="card-title">本機分支 (Local Branches)</span>
-                  <span class="muted-hint">支援 Checkout、合併、Rebase、重新命名與刪除</span>
+                  <span class="muted-hint">支援 Checkout、拖曳分支到目標分支合併、Rebase、改名與刪除</span>
                 </div>
               </div>
               <div class="table-wrap scroller">
@@ -419,6 +471,16 @@
                 </table>
               </div>
             </div>
+
+            <div
+              id="resizer-branches-h"
+              class="resizer resizer-h"
+              role="separator"
+              tabindex="0"
+              aria-orientation="horizontal"
+              aria-label="調整本機分支與遠端分支高度（點兩下還原）"
+              title="拖曳調整本機與遠端分支高度（點兩下還原預設）"
+            ></div>
 
             <div class="card table-card">
               <div class="card-header">
@@ -457,13 +519,23 @@
             </div>
           </div>
 
-          <div class="stashes-split">
+          <div class="stashes-split" id="stashes-split">
             <div class="card table-card">
               <div class="card-header">
                 <span id="stashes-count-title" class="card-title">已儲存的暫存 (0)</span>
               </div>
               <div id="stashes-list" class="zone-list scroller"></div>
             </div>
+
+            <div
+              id="resizer-stashes-v"
+              class="resizer resizer-v"
+              role="separator"
+              tabindex="0"
+              aria-orientation="vertical"
+              aria-label="調整 Stash 清單與 Diff 寬度（點兩下還原）"
+              title="拖曳調整 Stash 清單與 Diff 寬度（點兩下還原預設）"
+            ></div>
 
             <div class="card diff-card">
               <div class="card-header">
@@ -510,6 +582,18 @@
             </div>
           </div>
         </section>
+
+        <!-- Console Top Resizer -->
+        <div
+          id="resizer-console-h"
+          class="resizer resizer-h"
+          role="separator"
+          tabindex="0"
+          aria-orientation="horizontal"
+          aria-label="調整指令紀錄高度（點兩下還原）"
+          title="拖曳調整指令紀錄高度（點兩下還原預設）"
+          hidden
+        ></div>
 
         <!-- Collapsible Console -->
         <section id="console-drawer" class="card console-drawer" hidden>
@@ -891,6 +975,15 @@
       <button type="submit" id="confirm-ok-btn" value="ok" class="btn btn-danger">確定執行</button>
     </form>
   </dialog>
+
+  <!-- External OS Folder Drag & Drop Overlay -->
+  <div id="external-drop-overlay" class="external-drop-overlay" hidden>
+    <div class="external-drop-card">
+      <svg class="drop-icon" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <div class="drop-title">放開滑鼠以開啟 Git 專案</div>
+      <div class="drop-sub">支援直接從 Windows 檔案總管拖入任何本機專案資料夾</div>
+    </div>
+  </div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
