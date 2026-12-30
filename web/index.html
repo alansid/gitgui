@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch {}
+  </script>
+  <title>TeamGit — 團隊共用資料夾 Git 工具</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" aria-label="主導覽與專案切換">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none">
+            <defs>
+              <linearGradient id="tg-grad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#3b82f6"/>
+                <stop offset="55%" stop-color="#2563eb"/>
+                <stop offset="100%" stop-color="#06b6d4"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#tg-grad)"/>
+            <rect x="3" y="3" width="58" height="58" rx="14" stroke="white" stroke-opacity="0.2" stroke-width="2"/>
+            <path d="M22 18V46" stroke="white" stroke-width="5" stroke-linecap="round"/>
+            <path d="M43 20C43 32 22 30 22 42" stroke="white" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="22" cy="18" r="5" fill="white" stroke="#1d4ed8" stroke-width="2"/>
+            <circle cx="22" cy="46" r="5" fill="white" stroke="#1d4ed8" stroke-width="2"/>
+            <circle cx="43" cy="20" r="5" fill="white" stroke="#1d4ed8" stroke-width="2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">TeamGit</span>
+          <span class="brand-sub">團隊共用 Git 桌面工具</span>
+        </div>
+      </div>
+
+      <!-- Current Repo Card -->
+      <section class="repo-card" aria-label="目前專案與分支">
+        <div class="card-caption">目前專案</div>
+        <select id="repo-select" class="select-control" aria-label="選擇最近開啟的專案">
+          <option value="">（尚未開啟專案）</option>
+        </select>
+
+        <div class="repo-quick-actions">
+          <button type="button" id="btn-open-repo" class="btn btn-outline btn-sm">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <span>開啟</span>
+          </button>
+          <button type="button" id="btn-open-wizard-sm" class="btn btn-outline btn-sm">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16 8 13.5 13.5 8 16 10.5 10.5 16 8"/></svg>
+            <span>精靈</span>
+          </button>
+        </div>
+
+        <!-- Quick Checkout Branch Switcher Trigger (Popover API + Anchor Positioning) -->
+        <button
+          type="button"
+          id="branch-switcher-btn"
+          class="branch-switcher-btn"
+          popovertarget="branch-switcher-popover"
+          disabled
+          title="點此快速 Checkout 切換分支或建立新分支"
+        >
+          <span class="branch-switcher-left">
+            <svg class="icon" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+            <span id="current-branch-name" class="truncate">尚未開啟專案</span>
+          </span>
+          <span class="branch-switcher-tag">Checkout</span>
+          <svg class="icon icon-xs" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+
+        <div id="sync-status-pill" class="sync-pill" hidden>已與團隊同步</div>
+      </section>
+
+      <!-- Workspace Navigation -->
+      <nav class="nav-group" aria-label="工作區導覽">
+        <div class="section-caption">工作區</div>
+        <button type="button" class="nav-item" data-view="changes" aria-current="page">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="12" y1="6" x2="12" y2="12"/><line x1="8" y1="16" x2="16" y2="16"/></svg>
+          <span class="nav-label">變更與提交</span>
+          <span id="nav-changes-badge" class="count-pill">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="branches">
+          <svg class="icon" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+          <span class="nav-label">分支與合併</span>
+          <span id="nav-branches-badge" class="count-pill">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="history">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 16 14"/></svg>
+          <span class="nav-label">提交歷史</span>
+        </button>
+      </nav>
+
+      <!-- Team Tools -->
+      <div class="nav-group">
+        <div class="section-caption">團隊工具</div>
+        <button type="button" id="btn-wizard-nav" class="tool-btn">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16 8 13.5 13.5 8 16 10.5 10.5 16 8"/></svg>
+          <span>連線與權限精靈</span>
+        </button>
+        <button type="button" id="btn-azure-nav" class="tool-btn tool-btn-azure" disabled>
+          <svg class="icon" viewBox="0 0 24 24"><path d="M7 18h10.5a4 4 0 0 0 .5-7.95A5.5 5.5 0 0 0 7.4 8.4 4.5 4.5 0 0 0 7 18z"/></svg>
+          <span>同步 Azure DevOps</span>
+        </button>
+      </div>
+
+      <!-- Footer Utilities -->
+      <div class="sidebar-footer">
+        <button type="button" id="btn-theme-toggle" class="ghost-utility-btn">
+          <span class="theme-opt theme-opt-to-light">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <span>切換淺色模式</span>
+          </span>
+          <span class="theme-opt theme-opt-to-dark">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span>切換深色模式</span>
+          </span>
+        </button>
+        <button type="button" id="btn-toggle-console" class="ghost-utility-btn">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><polyline points="7 10 10.5 12.5 7 15"/><line x1="13" y1="15" x2="17" y2="15"/></svg>
+          <span id="console-toggle-label">顯示指令紀錄</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Right Column -->
+    <div class="main-column">
+      <!-- Top Action Header -->
+      <header class="topbar">
+        <div class="topbar-info">
+          <h1 id="page-title" class="page-title">變更與提交</h1>
+          <p id="remote-summary" class="remote-summary truncate">開啟專案或使用連線精靈即可開始三人協作</p>
+        </div>
+
+        <div class="topbar-actions">
+          <button
+            type="button"
+            id="btn-topbar-checkout"
+            class="btn btn-outline"
+            popovertarget="branch-switcher-popover"
+            disabled
+            title="快速 Checkout 切換或建立分支"
+          >
+            <svg class="icon" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+            <span>切換分支 (Checkout)</span>
+          </button>
+          <button type="button" id="btn-pull" class="btn btn-outline" disabled>
+            <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="4" x2="12" y2="15"/><polyline points="7.5 11 12 15.5 16.5 11"/><line x1="5" y1="19.5" x2="19" y2="19.5"/></svg>
+            <span>拉取 (Pull)</span>
+          </button>
+          <button type="button" id="btn-push" class="btn btn-primary" disabled>
+            <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="16" x2="12" y2="4.5"/><polyline points="7.5 9 12 4.5 16.5 9"/><line x1="5" y1="19.5" x2="19" y2="19.5"/></svg>
+            <span>推送 (Push)</span>
+          </button>
+          <button type="button" id="btn-refresh" class="btn btn-outline btn-icon" disabled title="重新整理 (F5)" aria-label="重新整理">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Workspace Content Area -->
+      <main class="workspace-main">
+        <!-- Conflict Banner -->
+        <div id="conflict-banner" class="conflict-banner" hidden>
+          <div class="conflict-text" id="conflict-message"></div>
+          <button type="button" id="btn-abort-merge" class="btn btn-danger btn-sm">
+            <svg class="icon" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+            <span>取消合併 (Abort)</span>
+          </button>
+        </div>
+
+        <!-- Welcome Empty State -->
+        <section id="view-welcome" class="welcome-view">
+          <div class="hero-card">
+            <div class="hero-logo" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none">
+                <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tg-grad)"/>
+                <path d="M22 18V46" stroke="white" stroke-width="5" stroke-linecap="round"/>
+                <path d="M43 20C43 32 22 30 22 42" stroke="white" stroke-width="5" stroke-linecap="round"/>
+                <circle cx="22" cy="18" r="5" fill="white" stroke="#1d4ed8" stroke-width="2"/>
+                <circle cx="22" cy="46" r="5" fill="white" stroke="#1d4ed8" stroke-width="2"/>
+                <circle cx="43" cy="20" r="5" fill="white" stroke="#1d4ed8" stroke-width="2"/>
+              </svg>
+            </div>
+            <h2 class="hero-title">歡迎使用 TeamGit</h2>
+            <p class="hero-desc">
+              專為三人團隊設計的共用資料夾 Git 桌面工具。<br>
+              免記指令即可快速 Checkout 分支、檢視 Diff、合併主幹與同步回 Azure DevOps。
+            </p>
+            <div class="hero-actions">
+              <button type="button" id="btn-welcome-open" class="btn btn-outline btn-lg">
+                <svg class="icon" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                <span>開啟本機現有專案</span>
+              </button>
+              <button type="button" id="btn-welcome-wizard" class="btn btn-primary btn-lg">
+                <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16 8 13.5 13.5 8 16 10.5 10.5 16 8"/></svg>
+                <span>啟動連線精靈</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 1: Changes & Commit -->
+        <section id="view-changes" class="view-panel view-changes" hidden>
+          <div class="changes-left">
+            <div class="card files-card">
+              <div class="card-header">
+                <label class="select-all-label">
+                  <input type="checkbox" id="chk-select-all" class="checkbox-custom" checked>
+                  <span id="changes-count-title" class="card-title">變更檔案 (0)</span>
+                </label>
+                <div class="card-header-actions">
+                  <button type="button" id="btn-select-all" class="btn btn-ghost btn-xs">全選</button>
+                  <button type="button" id="btn-select-none" class="btn btn-ghost btn-xs">取消全選</button>
+                </div>
+              </div>
+              <div id="changes-list" class="changes-list scroller" role="listbox" aria-label="變更檔案清單"></div>
+            </div>
+
+            <div class="card commit-card">
+              <div class="card-header">
+                <span class="card-title">提交說明 (Commit Message)</span>
+                <span class="muted-hint">Ctrl+Enter 提交</span>
+              </div>
+              <textarea
+                id="commit-message"
+                class="textarea-control"
+                rows="3"
+                placeholder="輸入這次修改了什麼（例如：修正報表匯出欄位對齊）..."
+              ></textarea>
+              <div class="commit-actions">
+                <button type="button" id="btn-commit-only" class="btn btn-outline">
+                  <svg class="icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+                  <span>僅提交</span>
+                </button>
+                <button type="button" id="btn-commit-push" class="btn btn-success">
+                  <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="16" x2="12" y2="4.5"/><polyline points="7.5 9 12 4.5 16.5 9"/><line x1="5" y1="19.5" x2="19" y2="19.5"/></svg>
+                  <span>提交並推送 (Commit &amp; Push)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card diff-card">
+            <div class="card-header diff-header">
+              <div class="diff-title-wrap">
+                <span id="diff-filename" class="card-title truncate">請點選左側檔案查看程式碼差異 (Diff)</span>
+                <span id="diff-delta" class="delta-badge" hidden></span>
+              </div>
+              <div class="card-header-actions">
+                <button type="button" id="btn-open-file" class="btn btn-outline btn-sm" disabled>
+                  <svg class="icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                  <span>編輯</span>
+                </button>
+                <button type="button" id="btn-reveal-file" class="btn btn-outline btn-sm" disabled>
+                  <svg class="icon" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                  <span>資料夾</span>
+                </button>
+                <button type="button" id="btn-discard-file" class="btn btn-danger btn-sm" disabled>
+                  <svg class="icon" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                  <span>還原</span>
+                </button>
+              </div>
+            </div>
+            <div id="diff-viewer" class="diff-viewer scroller"></div>
+          </div>
+        </section>
+
+        <!-- View 2: Branches & Merge -->
+        <section id="view-branches" class="view-panel view-branches" hidden>
+          <div class="card toolbar-card">
+            <div class="toolbar-row">
+              <button type="button" id="btn-merge-wizard" class="btn btn-success">
+                <svg class="icon" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>
+                <span>一鍵合併回 main</span>
+              </button>
+              <button type="button" id="btn-new-branch" class="btn btn-outline">
+                <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>建立並 Checkout 新分支</span>
+              </button>
+              <button type="button" id="btn-stash-push" class="btn btn-outline">
+                <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="14.5" x2="15" y2="14.5"/></svg>
+                <span>暫存修改 (Stash)</span>
+              </button>
+              <button type="button" id="btn-stash-pop" class="btn btn-outline">
+                <svg class="icon" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                <span>取回暫存 (Pop)</span>
+              </button>
+              <button type="button" id="btn-fetch" class="btn btn-outline push-end">
+                <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                <span>抓取遠端分支 (Fetch)</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="branches-grid">
+            <div class="card table-card">
+              <div class="card-header">
+                <div class="title-with-hint">
+                  <span class="card-title">本機分支 (Local Branches)</span>
+                  <span class="muted-hint">直接點擊「Checkout」即可切換</span>
+                </div>
+              </div>
+              <div class="table-wrap scroller">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>分支名稱</th>
+                      <th>狀態</th>
+                      <th>追蹤遠端</th>
+                      <th>Hash</th>
+                      <th>最新提交訊息</th>
+                      <th class="col-actions">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="local-branches-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card table-card">
+              <div class="card-header">
+                <span class="card-title">遠端分支 (Remote Branches — 團隊共用 / Azure)</span>
+              </div>
+              <div class="table-wrap scroller">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>遠端分支名稱</th>
+                      <th>Hash</th>
+                      <th>最新提交訊息</th>
+                      <th class="col-actions">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="remote-branches-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 3: Commit History -->
+        <section id="view-history" class="view-panel view-history" hidden>
+          <div class="card toolbar-card">
+            <div class="toolbar-row">
+              <input type="search" id="history-search" class="input-control search-grow" placeholder="搜尋提交訊息關鍵字...">
+              <select id="history-limit" class="select-control select-compact" aria-label="顯示筆數">
+                <option value="60">最近 60 筆</option>
+                <option value="150">最近 150 筆</option>
+                <option value="300">最近 300 筆</option>
+              </select>
+              <button type="button" id="btn-history-search" class="btn btn-primary">
+                <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>
+                <span>搜尋</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="history-grid">
+            <div class="card table-card">
+              <div class="table-wrap scroller">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>分支圖</th>
+                      <th>Hash</th>
+                      <th>分支 / 標籤</th>
+                      <th>提交訊息</th>
+                      <th>作者</th>
+                      <th>時間</th>
+                    </tr>
+                  </thead>
+                  <tbody id="history-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card diff-card">
+              <div class="card-header">
+                <span class="card-title">Commit 變更詳情</span>
+              </div>
+              <div id="commit-detail-viewer" class="diff-viewer scroller"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Collapsible Console -->
+        <section id="console-drawer" class="card console-drawer" hidden>
+          <div class="card-header">
+            <span class="card-title">Git 指令執行紀錄</span>
+            <button type="button" id="btn-clear-logs" class="btn btn-ghost btn-xs">清除紀錄</button>
+          </div>
+          <pre id="console-output" class="console-output scroller"></pre>
+        </section>
+      </main>
+
+      <!-- Status Bar -->
+      <footer class="statusbar">
+        <span id="status-message" class="truncate">就緒</span>
+        <span id="git-version-label" class="muted-hint"></span>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Quick Checkout Branch Switcher Popover (Native Popover API + CSS Anchor Positioning) -->
+  <div id="branch-switcher-popover" popover="auto" class="branch-popover">
+    <div class="popover-header">
+      <input type="search" id="branch-filter-input" class="input-control input-sm" placeholder="搜尋分支名稱快速 Checkout...">
+      <button type="button" id="btn-popover-new-branch" class="btn btn-primary btn-sm">
+        <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>開新分支</span>
+      </button>
+    </div>
+    <div id="branch-popover-list" class="branch-popover-list scroller"></div>
+  </div>
+
+  <!-- Modal 1: Setup Wizard Dialog (Native <dialog>) -->
+  <dialog id="wizard-dialog" class="modal-dialog modal-lg" closedby="any" aria-labelledby="wizard-title">
+    <div class="dialog-header">
+      <div class="dialog-header-main">
+        <div class="dialog-icon dialog-icon-primary">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16 8 13.5 13.5 8 16 10.5 10.5 16 8"/></svg>
+        </div>
+        <div>
+          <h1 id="wizard-title" class="dialog-title">連線與權限設定精靈</h1>
+          <p class="dialog-sub">自動處理 Windows 共用資料夾權限 (safe.directory)、Bare Repo 建立與遠端綁定</p>
+        </div>
+      </div>
+      <form method="dialog"><button type="submit" class="btn btn-ghost btn-icon" aria-label="關閉視窗">✕</button></form>
+    </div>
+
+    <div class="dialog-body">
+      <div class="dialog-tablist" role="tablist" aria-label="精靈模式">
+        <button type="button" role="tab" class="tab-btn" id="tab-bare" aria-selected="true" data-panel="panel-bare">1. 建立共用 Repo（組長）</button>
+        <button type="button" role="tab" class="tab-btn" id="tab-clone" aria-selected="false" data-panel="panel-clone">2. 下載共用專案（同事）</button>
+        <button type="button" role="tab" class="tab-btn" id="tab-reconnect" aria-selected="false" data-panel="panel-reconnect">3. 現有專案改連共用</button>
+        <button type="button" role="tab" class="tab-btn" id="tab-fix" aria-selected="false" data-panel="panel-fix">4. 修復權限與使用者</button>
+      </div>
+
+      <!-- Tab Panel 1 -->
+      <div id="panel-bare" role="tabpanel" aria-labelledby="tab-bare">
+        <div class="tab-panel-inner">
+          <p class="panel-note">【只需由其中一位成員執行一次】將你本機最新的 Git 專案建立成純資料庫 (--bare) 放到區網共用資料夾或 NAS（勿放 OneDrive / Google Drive）。</p>
+          <div class="form-field">
+            <label for="bare-src">本機專案路徑</label>
+            <div class="input-with-btn">
+              <input type="text" id="bare-src" class="input-control" placeholder="例如：C:\Projects\MyApp">
+              <button type="button" class="btn btn-outline" data-pick-for="bare-src">瀏覽...</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="bare-dst">共用目標路徑 (.git)</label>
+            <div class="input-with-btn">
+              <input type="text" id="bare-dst" class="input-control" placeholder="例如：\\192.168.1.10\GitShare\MyApp.git">
+              <button type="button" class="btn btn-outline" data-pick-for="bare-dst" data-append-git-from="bare-src">瀏覽...</button>
+            </div>
+          </div>
+          <label class="checkbox-label">
+            <input type="checkbox" id="bare-reconfig" class="checkbox-custom" checked>
+            <span>建立後自動將本機 origin 指向共用資料夾，並把原本的 Azure origin 改名保留為「azure」（推薦）</span>
+          </label>
+          <button type="button" id="btn-run-bare" class="btn btn-success btn-full">建立共用 Bare Repo</button>
+        </div>
+      </div>
+
+      <!-- Tab Panel 2 -->
+      <div id="panel-clone" role="tabpanel" aria-labelledby="tab-clone" hidden>
+        <div class="tab-panel-inner">
+          <p class="panel-note">【給還沒下載專案的同事使用】輸入共用資料夾 .git 路徑與下載位置，工具會自動先設定 safe.directory 權限再執行 Clone。</p>
+          <div class="form-field">
+            <label for="clone-src">共用 .git 路徑</label>
+            <div class="input-with-btn">
+              <input type="text" id="clone-src" class="input-control" placeholder="例如：\\192.168.1.10\GitShare\MyApp.git">
+              <button type="button" class="btn btn-outline" data-pick-for="clone-src">瀏覽...</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="clone-dst">下載到本機資料夾</label>
+            <div class="input-with-btn">
+              <input type="text" id="clone-dst" class="input-control" placeholder="例如：C:\Projects\MyApp">
+              <button type="button" class="btn btn-outline" id="btn-pick-clone-dst">瀏覽...</button>
+            </div>
+          </div>
+          <button type="button" id="btn-run-clone" class="btn btn-primary btn-full">一鍵下載並開啟專案 (Clone)</button>
+        </div>
+      </div>
+
+      <!-- Tab Panel 3 -->
+      <div id="panel-reconnect" role="tabpanel" aria-labelledby="tab-reconnect" hidden>
+        <div class="tab-panel-inner">
+          <p class="panel-note">【給電腦裡已有原專案的成員】不重新下載，自動將原本的 Azure origin 改名為「azure」，並把共用資料夾設為新的「origin」。</p>
+          <div class="form-field">
+            <label for="recon-local">本機專案路徑</label>
+            <div class="input-with-btn">
+              <input type="text" id="recon-local" class="input-control" placeholder="例如：C:\Projects\MyApp">
+              <button type="button" class="btn btn-outline" data-pick-for="recon-local">瀏覽...</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="recon-shared">共用 .git 路徑</label>
+            <div class="input-with-btn">
+              <input type="text" id="recon-shared" class="input-control" placeholder="例如：\\192.168.1.10\GitShare\MyApp.git">
+              <button type="button" class="btn btn-outline" data-pick-for="recon-shared">瀏覽...</button>
+            </div>
+          </div>
+          <button type="button" id="btn-run-reconnect" class="btn btn-primary btn-full">改連共用資料夾並保留 Azure</button>
+        </div>
+      </div>
+
+      <!-- Tab Panel 4 -->
+      <div id="panel-fix" role="tabpanel" aria-labelledby="tab-fix" hidden>
+        <div class="tab-panel-inner">
+          <div class="sub-card">
+            <div class="card-title">1. 修復 Windows 共用資料夾權限 (dubious ownership)</div>
+            <div class="input-with-btn">
+              <input type="text" id="safe-path" class="input-control" placeholder="例如：\\192.168.1.10\GitShare\MyApp.git">
+              <button type="button" class="btn btn-outline" data-pick-for="safe-path">瀏覽...</button>
+              <button type="button" id="btn-add-safe" class="btn btn-primary">加入信任</button>
+            </div>
+            <button type="button" id="btn-add-safe-all" class="btn btn-outline btn-sm">萬用修復：將 safe.directory 設為 *（信任內網所有資料夾）</button>
+          </div>
+
+          <div class="sub-card">
+            <div class="card-title">2. 設定 Git 使用者身分（Commit 簽名用）</div>
+            <div class="two-col-form">
+              <div class="form-field">
+                <label for="git-user-name">姓名 (user.name)</label>
+                <input type="text" id="git-user-name" class="input-control" placeholder="例如：Wang Xiaoming">
+              </div>
+              <div class="form-field">
+                <label for="git-user-email">信箱 (user.email)</label>
+                <input type="email" id="git-user-email" class="input-control" placeholder="例如：xiaoming@company.com">
+              </div>
+            </div>
+            <button type="button" id="btn-save-identity" class="btn btn-success btn-sm">儲存全域 Git 使用者設定</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="wizard-log-wrap">
+        <div class="section-caption">執行結果</div>
+        <pre id="wizard-output" class="mini-console scroller"></pre>
+      </div>
+    </div>
+
+    <div class="dialog-footer">
+      <form method="dialog"><button type="submit" class="btn btn-outline">完成並關閉</button></form>
+    </div>
+  </dialog>
+
+  <!-- Modal 2: Azure DevOps Sync Dialog -->
+  <dialog id="azure-dialog" class="modal-dialog modal-md" closedby="any" aria-labelledby="azure-title">
+    <div class="dialog-header">
+      <div class="dialog-header-main">
+        <div class="dialog-icon dialog-icon-azure">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M7 18h10.5a4 4 0 0 0 .5-7.95A5.5 5.5 0 0 0 7.4 8.4 4.5 4.5 0 0 0 7 18z"/></svg>
+        </div>
+        <div>
+          <h1 id="azure-title" class="dialog-title">Azure DevOps 雙向同步</h1>
+          <p class="dialog-sub">將團隊共用資料夾最新進度推回 Azure，或從 Azure 拉回同步給團隊</p>
+        </div>
+      </div>
+      <form method="dialog"><button type="submit" class="btn btn-ghost btn-icon" aria-label="關閉視窗">✕</button></form>
+    </div>
+
+    <div class="dialog-body">
+      <div class="sub-card">
+        <div class="form-field">
+          <label>團隊共用 (origin)</label>
+          <div id="azure-origin-display" class="readonly-pill truncate"></div>
+        </div>
+        <div class="form-field">
+          <label for="azure-url-input">Azure DevOps 網址 (azure)</label>
+          <div class="input-with-btn">
+            <input type="text" id="azure-url-input" class="input-control" placeholder="https://dev.azure.com/...">
+            <button type="button" id="btn-save-azure-url" class="btn btn-outline">儲存網址</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="azure-branch-select">要同步的分支</label>
+          <select id="azure-branch-select" class="select-control"></select>
+        </div>
+      </div>
+
+      <div class="azure-actions">
+        <button type="button" id="btn-sync-to-azure" class="btn btn-azure btn-tall">
+          <span>團隊最新進度 ➔ 推回 Azure</span>
+          <small>Pull origin → Push azure</small>
+        </button>
+        <button type="button" id="btn-sync-from-azure" class="btn btn-outline btn-tall">
+          <span>從 Azure 拉取 ➔ 同步給團隊</span>
+          <small>Pull azure → Push origin</small>
+        </button>
+      </div>
+
+      <pre id="azure-output" class="mini-console scroller"></pre>
+    </div>
+
+    <div class="dialog-footer">
+      <form method="dialog"><button type="submit" class="btn btn-outline">關閉</button></form>
+    </div>
+  </dialog>
+
+  <!-- Modal 3: Merge Wizard Dialog -->
+  <dialog id="merge-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="merge-title">
+    <div class="dialog-header">
+      <div class="dialog-header-main">
+        <div class="dialog-icon dialog-icon-success">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>
+        </div>
+        <div>
+          <h1 id="merge-title" class="dialog-title">一鍵合併分支精靈</h1>
+          <p class="dialog-sub">自動切換、拉取最新進度、合併並推送</p>
+        </div>
+      </div>
+      <form method="dialog"><button type="submit" class="btn btn-ghost btn-icon" aria-label="關閉視窗">✕</button></form>
+    </div>
+
+    <div class="dialog-body">
+      <div class="form-field">
+        <label for="merge-source">來源分支（開發分支）</label>
+        <select id="merge-source" class="select-control"></select>
+      </div>
+      <div class="form-field">
+        <label for="merge-target">目標分支（通常為 main）</label>
+        <select id="merge-target" class="select-control"></select>
+      </div>
+      <label class="checkbox-label">
+        <input type="checkbox" id="merge-pull-first" class="checkbox-custom" checked>
+        <span>合併前先從團隊共用資料夾 Pull 目標分支最新進度（推薦）</span>
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" id="merge-push-after" class="checkbox-custom" checked>
+        <span>若無衝突，合併成功後自動 Push 到團隊共用資料夾</span>
+      </label>
+      <div id="merge-preview" class="preview-box"></div>
+    </div>
+
+    <div class="dialog-footer">
+      <form method="dialog"><button type="submit" class="btn btn-outline">取消</button></form>
+      <button type="button" id="btn-run-merge" class="btn btn-success">開始合併</button>
+    </div>
+  </dialog>
+
+  <!-- Modal 4: Create & Checkout New Branch Dialog -->
+  <dialog id="new-branch-dialog" class="modal-dialog modal-xs" closedby="any" aria-labelledby="new-branch-title">
+    <div class="dialog-header">
+      <div class="dialog-header-main">
+        <div class="dialog-icon dialog-icon-primary">
+          <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </div>
+        <div>
+          <h1 id="new-branch-title" class="dialog-title">建立並 Checkout 新分支</h1>
+          <p class="dialog-sub">從指定基底分支切出新的開發分支</p>
+        </div>
+      </div>
+      <form method="dialog"><button type="submit" class="btn btn-ghost btn-icon" aria-label="關閉視窗">✕</button></form>
+    </div>
+
+    <div class="dialog-body">
+      <div class="form-field">
+        <label for="new-branch-name">新分支名稱</label>
+        <input type="text" id="new-branch-name" class="input-control" placeholder="例如：feat/login 或 fix/report" autofocus>
+      </div>
+      <div class="form-field">
+        <label for="new-branch-base">基於哪個分支建立</label>
+        <select id="new-branch-base" class="select-control"></select>
+      </div>
+    </div>
+
+    <div class="dialog-footer">
+      <form method="dialog"><button type="submit" class="btn btn-outline">取消</button></form>
+      <button type="button" id="btn-confirm-new-branch" class="btn btn-primary">建立並 Checkout</button>
+    </div>
+  </dialog>
+
+  <!-- Modal 5: Confirm Dialog (Destructive / Action Confirmation) -->
+  <dialog id="confirm-dialog" class="modal-dialog modal-xs" aria-labelledby="confirm-title">
+    <div class="dialog-header">
+      <h1 id="confirm-title" class="dialog-title">確認操作</h1>
+    </div>
+    <div class="dialog-body">
+      <p id="confirm-message" class="confirm-message"></p>
+    </div>
+    <form method="dialog" class="dialog-footer">
+      <button type="submit" value="cancel" class="btn btn-outline" autofocus>取消</button>
+      <button type="submit" id="confirm-ok-btn" value="ok" class="btn btn-danger">確定執行</button>
+    </form>
+  </dialog>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Busy Overlay -->
+  <div id="busy-pill" class="busy-pill" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="busy-text">正在執行 Git 指令...</span>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
